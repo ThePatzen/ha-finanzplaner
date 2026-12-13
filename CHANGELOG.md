@@ -8,6 +8,18 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.23.2] – 2026-12-13
+
+### Absender und Zahlungsempfänger bei Gutschriften
+
+- Die Prüfliste, übernommene Buchungen und Details zeigen bei CAMT.053-Gutschriften den Empfänger aus den Bankdaten. Bisher konnte der Absender fälschlich auch als Empfänger erscheinen.
+- Fehlt der Empfängername, zeigt die Liste das bekannte Empfängerkonto oder „Zahlungsempfänger nicht erkannt“. Die Suche berücksichtigt jetzt auch den Empfängernamen.
+- Der Regelfilter heißt jetzt „Gegenpartei enthält“. Bei Gutschriften ist die Gegenpartei in der Regel der Absender, bei Abbuchungen der Empfänger. Bestehende Regeln und die Duplikaterkennung funktionieren unverändert.
+
+### Update
+
+- Starte Home Assistant nach dem Update neu. Für Buchungen mit gespeicherten CAMT-Daten ist kein erneuter Import nötig.
+
 ## [0.23.1] – 2026-12-13
 
 ### Alle offenen Buchungen auf einen Blick

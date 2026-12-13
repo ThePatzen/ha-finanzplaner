@@ -27,6 +27,7 @@ from .core import (
     flat_rule_conditions,
     rule_conditions,
     booking_fingerprint,
+    booking_recipient,
     camt_account_references_from_source,
     catalog_id_for_label,
     ensure_account,
@@ -328,6 +329,7 @@ def _booking_response_projection(
         if key != "source_data"
     }
     projected.setdefault("sender", None)
+    projected["recipient"] = booking_recipient(booking)
     if accounts is not None:
         booking_accounts = _booking_accounts_payload(accounts, booking)
         if booking_accounts is not None:
@@ -2473,9 +2475,11 @@ def _booking_detail_projection(
     """Project display fallbacks without changing the stored source data."""
 
     projected = dict(booking)
+    projected["recipient"] = booking_recipient(booking)
     if not isinstance(booking_accounts, dict):
         return projected
-    for field, account_key in (("sender", "sender"), ("counterparty", "recipient")):
+    counterparty_side = "recipient" if float(booking.get("amount", 0)) < 0 else "sender"
+    for field, account_key in (("sender", "sender"), ("counterparty", counterparty_side)):
         if str(projected.get(field) or "").strip():
             continue
         account = booking_accounts.get(account_key)
@@ -2630,7 +2634,11 @@ def _booking_matches(
     )
     if account:
         search_text += f" {account.get('label', '')}"
-    if search and search not in search_text.casefold():
+    if (
+        search
+        and search not in search_text.casefold()
+        and search not in (booking_recipient(booking) or "").casefold()
+    ):
         return False
     allocation_filters = {field: query.get(field) for field in ("target", "category_id", "area_id", "project_id")}
     allocation_filters = {key: value for key, value in allocation_filters.items() if value}

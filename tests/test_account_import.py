@@ -286,6 +286,7 @@ class BankImportViewTests(unittest.TestCase):
         self.assertEqual(booking["sender"], "Egger David")
         self.assertEqual(booking["counterparty"], "Marktgemeinde Telfs")
         self.assertEqual(result["preview"][0]["sender"], "Egger David")
+        self.assertEqual(result["preview"][0]["recipient"], booking["counterparty"])
         self.assertEqual(
             booking["id"], self.http.booking_fingerprint(self.http.parse_camt053(raw)[0])
         )

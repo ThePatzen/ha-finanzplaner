@@ -468,7 +468,8 @@ const styles = `
   .booking-row:has([data-booking-select]:checked) { border-color: var(--fp-cyan); background: rgb(223 244 247 / 0.45); }
   .booking-date { color: var(--fp-muted); font-family: var(--fp-data); font-size: 0.75rem; }
   .booking-purpose { min-inline-size: 0; display: grid; gap: 0.2rem; }
-  .booking-counterparty, .booking-sender, .booking-purpose-detail { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .booking-counterparty, .booking-sender { min-inline-size: 0; overflow-wrap: anywhere; }
+  .booking-purpose-detail { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .booking-counterparty { font-weight: 700; }
   .booking-sender, .booking-purpose-detail { color: var(--fp-muted); font-size: 0.75rem; }
   .booking-account-inline { color: var(--fp-ink); font-weight: 800; }
@@ -1422,7 +1423,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _bookingDetailLabel(key) {
-    const labels = { sender: "Absender", counterparty: "Zahlungsempfänger", recipient: "Empfänger", booking_accounts: "Konten der Buchung" };
+    const labels = { sender: "Absender", counterparty: "Gegenpartei", recipient: "Zahlungsempfänger", booking_accounts: "Konten der Buchung" };
     if (Object.hasOwn(labels, key)) return labels[key];
     return String(key).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
   }
@@ -1484,6 +1485,17 @@ class FinanzplanerPanel extends HTMLElement {
   _bookingAccountInlineTemplate(accounts, side, className = "booking-account-inline") {
     const label = String(accounts?.[side]?.label || "").trim();
     return label ? ` <span class="${className}">(${escapeHtml(label)})</span>` : "";
+  }
+
+  _bookingRecipientTemplate(booking) {
+    const legacyDebit = !Object.hasOwn(booking, "recipient") && Number(booking.amount) < 0;
+    const name = legacyDebit ? booking.counterparty : booking.recipient;
+    const recipient = String(name || "").trim();
+    if (recipient) {
+      return `Zahlungsempfänger: ${escapeHtml(recipient)}${this._bookingAccountInlineTemplate(booking.booking_accounts, "recipient")}`;
+    }
+    const account = String(booking.booking_accounts?.recipient?.label || "").trim();
+    return account ? `Empfängerkonto: ${escapeHtml(account)}` : "Zahlungsempfänger nicht erkannt";
   }
 
   _bookingAccountPairDetailsTemplate(accounts) {
@@ -4740,7 +4752,7 @@ class FinanzplanerPanel extends HTMLElement {
     const plans = (details?.plan_items || []).map((item) => `<tr><th scope="row">${escapeHtml(item.name)}</th>
       <td>${({ income: "Einnahme", expense: "Ausgabe", saving: "Rücklage" })[item.direction] || "Planposten"}</td>
       <td class="section-table-number">${formatEuro(item.amount)}</td><td>${escapeHtml(planItemFrequencyLabel(item.frequency_months))}</td></tr>`).join("");
-    const bookings = (details?.bookings || []).map((booking) => `<tr><th scope="row">${escapeHtml(booking.counterparty || "Ohne Zahlungsempfänger")}</th>
+    const bookings = (details?.bookings || []).map((booking) => `<tr><th scope="row">${escapeHtml(booking.counterparty || "Ohne Gegenpartei")}</th>
       <td>${escapeHtml(formatDate(booking.booking_date))}</td><td>${escapeHtml(booking.purpose)}</td>
       <td class="section-table-number">${formatEuro(booking.matched_amount)}</td></tr>`).join("");
     const sourceCategories = (details?.source_categories || []).map((source) => `<li>${escapeHtml(source.name)}</li>`).join("");
@@ -4755,7 +4767,7 @@ class FinanzplanerPanel extends HTMLElement {
           <thead><tr><th scope="col">Bezeichnung</th><th scope="col">Richtung</th><th scope="col">Betrag</th><th scope="col">Rhythmus</th></tr></thead>
           <tbody>${plans || `<tr><td colspan="4">Keine Planposten für diese Zuordnung im ausgewählten Monat.</td></tr>`}</tbody></table></div>
         <div class="section-data-table-wrap" role="region" aria-label="Buchungen für ${escapeHtml(name)}" tabindex="0"><table class="section-data-table"><caption>Buchungen · ${escapeHtml(name)}</caption>
-          <thead><tr><th scope="col">Zahlungsempfänger</th><th scope="col">Datum</th><th scope="col">Verwendungszweck</th><th scope="col">Zugeordneter Betrag</th></tr></thead>
+          <thead><tr><th scope="col">Gegenpartei</th><th scope="col">Datum</th><th scope="col">Verwendungszweck</th><th scope="col">Zugeordneter Betrag</th></tr></thead>
           <tbody>${bookings || `<tr><td colspan="4">Keine Buchungen für diese Zuordnung im ausgewählten Monat.</td></tr>`}</tbody></table></div>` : ""}
     </section>`;
   }
@@ -5649,7 +5661,6 @@ class FinanzplanerPanel extends HTMLElement {
       const counterparty = String(booking.counterparty || "").trim();
       const purpose = String(booking.purpose || "").trim();
       const senderAccountMarkup = this._bookingAccountInlineTemplate(booking.booking_accounts, "sender");
-      const recipientAccountMarkup = this._bookingAccountInlineTemplate(booking.booking_accounts, "recipient");
       const matchedRule = booking.matched_rule;
       const source = resolvedBookingSourceLabel(booking);
       const sourceClass = matchedRule ? "" : " resolved-rule-source--manual";
@@ -5661,7 +5672,7 @@ class FinanzplanerPanel extends HTMLElement {
         : "";
       return `<tr>
         <td class="selection-cell"><label class="booking-selection" for="${escapeHtml(selectionId)}"><input id="${escapeHtml(selectionId)}" name="selected_bookings" value="${escapeHtml(bookingId)}" type="checkbox" data-booking-select data-booking-view="resolved" data-booking-id="${escapeHtml(bookingId)}"${selected ? " checked" : ""}><span class="visually-hidden">${escapeHtml(counterparty || "Buchung")} auswählen</span></label></td>
-        <th scope="row"><span class="resolved-booking-sender">Absender: ${escapeHtml(sender || "Nicht vorhanden")}${senderAccountMarkup}</span><span class="resolved-booking-counterparty">Zahlungsempfänger: ${escapeHtml(counterparty || "Nicht vorhanden")}${recipientAccountMarkup}</span><span class="resolved-booking-date">${escapeHtml(formatDate(booking.booking_date))}</span></th>
+        <th scope="row"><span class="resolved-booking-sender">Absender: ${escapeHtml(sender || "Nicht vorhanden")}${senderAccountMarkup}</span><span class="resolved-booking-counterparty">${this._bookingRecipientTemplate(booking)}</span><span class="resolved-booking-date">${escapeHtml(formatDate(booking.booking_date))}</span></th>
         <td><span class="resolved-booking-purpose">${escapeHtml(purpose || "Kein Verwendungszweck")}</span></td>
         <td class="table-number">${formatEuro(booking.amount)}</td>
         <td>${allocations}${resolvedEditor}</td>
@@ -5702,14 +5713,12 @@ class FinanzplanerPanel extends HTMLElement {
         const accountLabel = String(booking.account_label || "").trim();
         const accountReference = String(booking.account_reference || booking.account || "").trim();
         const senderMarkup = `<span class="booking-sender">Absender: ${escapeHtml(sender || "Nicht vorhanden")}${this._bookingAccountInlineTemplate(booking.booking_accounts, "sender")}</span>`;
-        const counterpartyMarkup = counterparty
-          ? `Zahlungsempfänger: ${escapeHtml(counterparty)}${this._bookingAccountInlineTemplate(booking.booking_accounts, "recipient")}`
-          : "Zahlungsempfänger nicht erkannt";
+        const recipientMarkup = this._bookingRecipientTemplate(booking);
         const purposeMarkup = purpose ? `<span class="booking-purpose-detail">Verwendungszweck: ${escapeHtml(purpose)}</span>` : "";
         const accountMarkup = accountLabel
           ? `<strong>Erkanntes Konto: ${escapeHtml(accountLabel)}</strong>${accountReference ? `<span class="booking-account-reference">Kontoreferenz: ${escapeHtml(accountReference)}</span>` : ""}`
           : `<strong>Erkanntes Konto: ${escapeHtml(accountReference || "nicht zugeordnet")}</strong>`;
-        return `<li><form class="booking-row${selected ? " booking-row--selected" : ""}" data-assignment-form data-booking-id="${escapeHtml(booking.id)}" data-booking-total="${total}"><label class="booking-selection" for="${escapeHtml(selectionId)}"><input id="${escapeHtml(selectionId)}" name="selected_bookings" value="${escapeHtml(bookingId)}" type="checkbox" data-booking-select data-booking-view="review" data-booking-id="${escapeHtml(bookingId)}"${selected ? " checked" : ""}><span class="visually-hidden">${escapeHtml(counterparty || "Buchung")} auswählen</span></label><time class="booking-date" datetime="${escapeHtml(booking.booking_date)}">${formatDate(booking.booking_date)}</time><span class="booking-purpose">${senderMarkup}<span class="booking-counterparty">${counterpartyMarkup}</span>${purposeMarkup}</span><span class="booking-account">${accountMarkup}</span><span class="booking-amount">${formatEuro(booking.amount)}</span><button class="table-edit-button" type="button" data-booking-details="${escapeHtml(bookingId)}" aria-label="Details für ${escapeHtml(counterparty || "Buchung")} anzeigen">Details</button>${this._bookingRuleHintTemplate(booking, index)}${this._allocationEditorTemplate(booking, index)}</form></li>`;
+        return `<li><form class="booking-row${selected ? " booking-row--selected" : ""}" data-assignment-form data-booking-id="${escapeHtml(booking.id)}" data-booking-total="${total}"><label class="booking-selection" for="${escapeHtml(selectionId)}"><input id="${escapeHtml(selectionId)}" name="selected_bookings" value="${escapeHtml(bookingId)}" type="checkbox" data-booking-select data-booking-view="review" data-booking-id="${escapeHtml(bookingId)}"${selected ? " checked" : ""}><span class="visually-hidden">${escapeHtml(counterparty || "Buchung")} auswählen</span></label><time class="booking-date" datetime="${escapeHtml(booking.booking_date)}">${formatDate(booking.booking_date)}</time><span class="booking-purpose">${senderMarkup}<span class="booking-counterparty">${recipientMarkup}</span>${purposeMarkup}</span><span class="booking-account">${accountMarkup}</span><span class="booking-amount">${formatEuro(booking.amount)}</span><button class="table-edit-button" type="button" data-booking-details="${escapeHtml(bookingId)}" aria-label="Details für ${escapeHtml(counterparty || "Buchung")} anzeigen">Details</button>${this._bookingRuleHintTemplate(booking, index)}${this._allocationEditorTemplate(booking, index)}</form></li>`;
       }).join("");
       return `<section class="booking-account-group" aria-labelledby="${headingId}"><h3 class="booking-account-group-heading" id="${headingId}">${escapeHtml(group.label)}</h3><ul class="booking-list booking-account-group-list" aria-label="${escapeHtml(group.label)}">${rows}</ul></section>`;
     }).join("");

@@ -1283,6 +1283,29 @@ test("confirmed booking keeps a missing counterparty empty and derives the rule 
   assert.doesNotMatch(panel._ruleFormTemplate(), /data-rule-field="counterparty"[^>]* required/);
 });
 
+test("incoming bookings show the recipient separately from the rule counterparty", () => {
+  const panel = ruleTestPanel();
+  const booking = {
+    id: "credit", amount: 15, booking_date: "2026-02-10",
+    sender: "Testquelle", counterparty: "Testquelle", recipient: "Testziel & Co",
+    booking_accounts: { recipient: { label: "Testkonto" } },
+  };
+  panel._bookings = [booking];
+  panel._resolvedBookings = [booking];
+  panel._bookingDetail = { booking, details: {} };
+  for (const markup of [panel._reviewTemplate(), panel._resolvedBookingsTemplate()]) {
+    assert.match(markup, /Absender: Testquelle/);
+    assert.match(markup, /Zahlungsempfänger: Testziel &amp; Co <span class="booking-account-inline">\(Testkonto\)/);
+    assert.doesNotMatch(markup, /Zahlungsempfänger: Testquelle/);
+  }
+  assert.match(panel._bookingDetailDialogTemplate(), /Zahlungsempfänger<\/dt><dd><span>Testziel &amp; Co/);
+  booking.recipient = null;
+  for (const markup of [panel._reviewTemplate(), panel._resolvedBookingsTemplate()]) {
+    assert.match(markup, /Empfängerkonto: Testkonto/);
+    assert.doesNotMatch(markup, /Zahlungsempfänger: Testquelle/);
+  }
+});
+
 test("review shows payment recipient separately from purpose", () => {
   const panel = ruleTestPanel();
   panel._bookings = [{

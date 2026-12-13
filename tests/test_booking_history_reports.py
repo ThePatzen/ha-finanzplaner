@@ -215,6 +215,50 @@ class BookingHistoryReportsTests(unittest.TestCase):
         self.assertTrue(overview["demo"])
         self.assertEqual(overview["unresolved_bookings"], 0)
 
+    def test_camt_credit_uses_creditor_as_recipient_but_keeps_debtor_for_rules(self):
+        raw = """<Document><Stmt><Ntry>
+            <Amt>15</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-02-10</Dt></BookgDt>
+            <NtryDtls><TxDtls><RltdPties>
+                <Dbtr><Pty><Nm>Testquelle</Nm></Pty></Dbtr>
+                <Cdtr><Pty><Nm>Testziel</Nm></Pty></Cdtr>
+            </RltdPties></TxDtls></NtryDtls>
+        </Ntry></Stmt></Document>"""
+        record = self.http.parse_camt053_records(raw)[0]
+        row = self.http._booking_payload(record.booking, "account-1")
+        row["source_data"] = {**record.source_data, "format": "CAMT.053"}
+        self.coordinator.store.data["bookings"] = [row]
+        for status in ("unresolved", "resolved"):
+            row["status"] = status
+            before = deepcopy(row)
+            history = asyncio.run(self.http.BookingHistoryView().get(Request(self.hass)))
+            details = asyncio.run(self.http.BookingDetailsView().get(Request(self.hass), row["id"]))
+            for projected in (history["bookings"][0], details["booking"]):
+                self.assertEqual(projected["sender"], "Testquelle")
+                self.assertEqual(projected["counterparty"], "Testquelle")
+                self.assertEqual(projected["recipient"], "Testziel")
+                self.assertEqual(projected["booking_accounts"]["recipient"]["label"], "Gemeinsames Girokonto")
+                self.assertNotIn("source_data", projected)
+            self.assertEqual(row, before)
+        for query in ("Testquelle", "Testziel"):
+            found = asyncio.run(self.http.BookingHistoryView().get(Request(self.hass, {"q": query})))
+            self.assertEqual(found["total"], 1)
+
+    def test_missing_creditor_never_uses_sender_as_recipient(self):
+        row = self.coordinator.store.data["bookings"][2]
+        row.update(sender="Testquelle", counterparty="Testquelle", amount=10)
+        for source in (None, {"format": "CAMT.053", "record": {"children": []}}):
+            row["source_data"] = source
+            details = asyncio.run(self.http.BookingDetailsView().get(Request(self.hass), row["id"]))
+            self.assertIsNone(details["booking"]["recipient"])
+            self.assertEqual(details["booking"]["booking_accounts"]["recipient"]["label"], "Rücklagen")
+
+    def test_missing_counterparty_on_credit_is_not_the_statement_account(self):
+        row = self.coordinator.store.data["bookings"][2]
+        row.update(sender=None, counterparty="", amount=10)
+        details = asyncio.run(self.http.BookingDetailsView().get(Request(self.hass), row["id"]))
+        self.assertFalse(details["booking"]["counterparty"])
+        self.assertEqual(details["booking"]["booking_accounts"]["recipient"]["label"], "Rücklagen")
+
     def test_booking_history_q_searches_configured_account_labels(self):
         response = asyncio.run(self.http.BookingHistoryView().get(
             Request(self.hass, {"q": "rücklagen"})

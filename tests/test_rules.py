@@ -273,7 +273,7 @@ class RuleMatchingTests(unittest.TestCase):
         result = self._suggestion([rule], purpose="Einkauf im Markt")
 
         reason = result["suggestion"]["reason"]
-        self.assertNotIn("Zahlungsempfänger", reason)
+        self.assertNotIn("Gegenpartei", reason)
         self.assertIn("Verwendungszweck", reason)
 
     def test_equal_highest_priority_rules_create_conflict(self):

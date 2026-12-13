@@ -195,7 +195,8 @@ class PanelStaticAssetsTest(unittest.TestCase):
         source = panel_path.read_text(encoding="utf-8")
 
         self.assertIn('sender: "Absender"', source)
-        self.assertIn('counterparty: "Zahlungsempfänger"', source)
+        self.assertIn('counterparty: "Gegenpartei"', source)
+        self.assertIn('recipient: "Zahlungsempfänger"', source)
         self.assertIn('sender || "Nicht vorhanden"', source)
         self.assertGreaterEqual(source.count("Absender:"), 2)
         self.assertGreaterEqual(source.count("booking.sender"), 2)

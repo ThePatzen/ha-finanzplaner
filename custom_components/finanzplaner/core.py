@@ -909,7 +909,7 @@ def _normalize_conditions(
             if value.startswith("…"):
                 raise ValueError("Bitte das Gegenkonto vollständig angeben.")
         else:
-            label = "Der Zahlungsempfänger" if field == "counterparty" else "Der Verwendungszweckfilter"
+            label = "Die Gegenpartei" if field == "counterparty" else "Der Verwendungszweckfilter"
             value = _normalized_rule_text(value, label, required=True, max_length=160)
         items.append({field: value})
     if operator == "and" and minimum > maximum:
@@ -971,7 +971,7 @@ def _rule_conditions_overlap(left: dict[str, object], right: dict[str, object]) 
         return False
 
     if "counterparty" in left_groups.intersection(right_groups):
-        if not _contains_conditions_overlap(left, right, "counterparty", "Der Zahlungsempfänger"):
+        if not _contains_conditions_overlap(left, right, "counterparty", "Die Gegenpartei"):
             return False
         left_reference = normalize_account_reference(left.get("counterparty_account", ""))
         right_reference = normalize_account_reference(right.get("counterparty_account", ""))
@@ -1233,7 +1233,7 @@ def _rule_match_reason(hits: list[tuple[str, Any]], accounts: dict[str, Any]) ->
         if field == "account_id":
             reasons.append(f"Konto „{accounts[value].get('label') or value}“.")
         elif field == "counterparty":
-            reasons.append(f"Zahlungsempfänger enthält „{value}“.")
+            reasons.append(f"Gegenpartei enthält „{value}“.")
         elif field == "purpose_contains":
             reasons.append(f"Verwendungszweck enthält „{value}“.")
         elif field == "counterparty_account":
@@ -1324,7 +1324,7 @@ def rule_suggestion(
                 booking.get("account_id"), "Die Konto-ID", required=False
             ),
             "counterparty": _normalized_match_text(
-                booking.get("counterparty"), "Der Zahlungsempfänger", required=False
+                booking.get("counterparty"), "Die Gegenpartei", required=False
             ),
             "purpose_contains": _normalized_match_text(
                 booking.get("purpose"), "Der Verwendungszweck", required=False
@@ -1431,7 +1431,7 @@ def rule_payload_from_booking(booking: dict[str, object]) -> dict[str, object]:
         Decimal(str(template_allocations[0]["share_percent"])) + Decimal("100") - assigned
     )
     counterparty = _normalized_match_text(
-        booking.get("counterparty"), "Der Zahlungsempfänger", required=False
+        booking.get("counterparty"), "Die Gegenpartei", required=False
     )
     purpose = _normalized_match_text(
         booking.get("purpose"), "Der Verwendungszweck", required=False
@@ -2855,8 +2855,8 @@ def _source_node_text_from_children(children: list[object], name: str) -> str:
     return ""
 
 
-def sender_from_camt_source(source_data: object) -> str | None:
-    """Extract a stored CAMT debtor name for non-destructive backfills."""
+def _party_from_camt_source(source_data: object, party: str) -> str | None:
+    """Read the named party from the stored transaction, never from an agent."""
 
     if not isinstance(source_data, dict) or source_data.get("format") != "CAMT.053":
         return None
@@ -2869,9 +2869,25 @@ def sender_from_camt_source(source_data: object) -> str | None:
     for child in children:
         if not isinstance(child, dict) or child.get("name") != "NtryDtls":
             continue
-        sender = _source_node_text(child, "Dbtr")
-        if sender:
-            return sender
+        name = _source_node_text(child, party)
+        if name:
+            return name
+    return None
+
+
+def sender_from_camt_source(source_data: object) -> str | None:
+    """Extract a stored CAMT debtor name for non-destructive backfills."""
+    return _party_from_camt_source(source_data, "Dbtr")
+
+
+def booking_recipient(booking: dict[str, Any]) -> str | None:
+    """Keep the displayed creditor separate from the direction-dependent counterparty."""
+    source = booking.get("source_data")
+    if isinstance(source, dict) and source.get("format") == "CAMT.053":
+        return _party_from_camt_source(source, "Cdtr")
+    # Older records may only have a counterparty. On a credit this is the sender.
+    if _overview_booking_amount(booking) < 0:
+        return str(booking.get("counterparty") or "").strip() or None
     return None
 
 
