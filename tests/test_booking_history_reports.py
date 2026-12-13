@@ -67,9 +67,11 @@ class Store:
     def __init__(self, data):
         self.data = data
         self.saves = 0
+        self.revision = 0
 
     async def async_save(self):
         self.saves += 1
+        self.revision += 1
 
 
 class Coordinator:
@@ -97,6 +99,9 @@ class States:
 
 
 class Hass:
+    async def async_add_executor_job(self, job):
+        return job()
+
     def __init__(self, coordinator):
         self.data = {DOMAIN: {"entry": coordinator}}
         self.states = States()

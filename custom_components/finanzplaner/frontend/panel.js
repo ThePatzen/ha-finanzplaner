@@ -15,6 +15,7 @@ const REVIEW_URL = "/api/finanzplaner/bookings/unresolved";
 const RESOLVED_URL = "/api/finanzplaner/bookings/resolved";
 const APPLY_RULES_URL = "/api/finanzplaner/bookings/apply-rules";
 const RULES_URL = "/api/finanzplaner/rules";
+const RULE_SUGGESTIONS_URL = `${RULES_URL}/suggestions`;
 const RULE_EXPORT_URL = "/api/finanzplaner/rules/export";
 const RULE_IMPORT_URL = "/api/finanzplaner/rules/import";
 const BOOKINGS_URL = "/api/finanzplaner/bookings";
@@ -762,6 +763,26 @@ const styles = `
   .rules-view button:disabled, .review-view button:disabled { cursor: not-allowed; opacity: 0.55; }
   .rules-view .management-table-wrap:focus-visible { outline: 3px solid var(--fp-cyan); outline-offset: 3px; }
   .rules-view .management-table { min-inline-size: 58rem; }
+  .smart-rules { min-inline-size: 0; line-height: 1.5; overflow-wrap: anywhere; }
+  .smart-rule { border-block-start: 1px solid var(--fp-line); padding-block: 1.4rem; }
+  .smart-rule-title, .smart-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1.5rem; }
+  .smart-rule-title h3 { margin: 0; flex: 1 1 14rem; font: 700 1.35rem/1.2 var(--fp-display); }
+  .smart-rule-title strong { font-variant-numeric: tabular-nums; }
+  .smart-rule p { margin-block: 0.65rem; max-inline-size: 70ch; }
+  .smart-split { margin-block: 0.8rem; padding: 0.7rem 1rem; background: var(--fp-cyan-soft); list-style: none; font-weight: 700; }
+  .smart-evidence { margin-block-end: 0.8rem; align-items: center; }
+  .smart-evidence details[open] { flex-basis: 100%; }
+  .smart-evidence ul { margin-block: 0; padding-inline-start: 1.3rem; }
+  .smart-method { margin-block-end: 0.6rem; max-inline-size: 70ch; }
+  .smart-method summary, .smart-evidence summary { min-block-size: 2.75rem; padding-block: 0.6rem; font-weight: 700; cursor: pointer; }
+  .smart-method summary:focus-visible, .smart-evidence summary:focus-visible { outline: 3px solid var(--fp-cyan); outline-offset: 2px; }
+  .rules-view > .report-switcher { margin-block-start: 1.1rem; }
+  .rules-view .report-switcher { max-inline-size: 100%; }
+  .rules-view .report-switcher button { min-block-size: 2.75rem; white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 40rem) {
+    .smart-rules .rule-actions > button { flex: 1 1 9rem; }
+    .smart-evidence { display: block; }
+  }
   .rule-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin-block-start: 1rem; padding: 0.65rem 0.8rem; border: 1px solid var(--fp-line); border-radius: 0.55rem; background: rgb(255 254 249 / 0.78); }
   .rule-selection-all, .rule-selection { min-block-size: 3rem; min-inline-size: 3rem; display: inline-flex; align-items: center; gap: 0.5rem; }
   .rule-selection-all { color: var(--fp-ink); font-size: 0.8rem; font-weight: 800; }
@@ -1256,6 +1277,11 @@ class FinanzplanerPanel extends HTMLElement {
     this._ruleImporting = false;
     this._ruleDeleting = false;
     this._ruleEditingId = null;
+    this._ruleSection = "overview";
+    this._smartRequest = null;
+    this._smartRules = null;
+    this._smartError = "";
+    this._smartBusy = "";
     this._ruleMessage = "";
     this._ruleDraft = null;
     this._ruleBaseline = null;
@@ -1971,9 +1997,101 @@ class FinanzplanerPanel extends HTMLElement {
     }
   }
 
+  async _loadSmartRules() {
+    this._ruleSection = "suggestions";
+    const request = {};
+    this._smartRequest = request;
+    this._smartError = "";
+    this._smartRules = null;
+    this._render();
+    try {
+      const response = await this._fetch(RULE_SUGGESTIONS_URL);
+      const result = await readApiResponse(response);
+      if (!response.ok || !Array.isArray(result?.suggestions)) {
+        throw new Error(apiErrorMessage(result, "Vorschläge konnten nicht geladen werden."));
+      }
+      if (this._smartRequest === request) this._smartRules = result;
+    } catch (error) {
+      if (this._smartRequest === request) this._smartError = error.message || "Vorschläge konnten nicht geladen werden.";
+    } finally {
+      if (this._smartRequest === request) {
+        this._smartRequest = null;
+        if (this._view === "rules" && this._ruleSection === "suggestions") {
+          this._render();
+          this.shadowRoot.querySelector('[data-rule-section="suggestions"]')?.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
+  async _smartAction(action, index, variant) {
+    if (this._smartBusy || this._smartRequest) return;
+    if (action === "refresh") return this._loadSmartRules();
+    const item = this._smartRules?.suggestions[index];
+    if (!item && action !== "reset") return;
+    const selected = item?.selected || 0;
+    const rule = item?.variants[selected].rule;
+    if (action === "variant") {
+      item.selected = variant;
+      this._render();
+      this.shadowRoot.querySelector(`[data-candidate="${index}"] [data-variant="${variant}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === "edit") {
+      this._resetRuleEditor();
+      this._ruleEditingId = "new";
+      this._ruleDraft = this._ruleDraftFromRule(rule);
+      this._ruleBaseline = this._ruleDraftFromRule();
+      this._ruleMessage = "Vorschlag im Entwurf. Mit dem Speichern aktivierst du die bearbeitete Regel.";
+      this._render();
+      this.shadowRoot.querySelector("#rule-label")?.focus();
+      return;
+    }
+    const agent = this._smartRules.agent;
+    if (action === "assist" && !(await this._requestConfirmation(
+      `An ${agent} gehen nur Anzahlen und Bedingungsarten. Der Agent kann externe Dienste nutzen. Namen, Buchungstexte und Beträge werden nicht gesendet.`,
+      { title: "Assist um Einschätzung bitten?", confirmLabel: "An Assist senden" },
+    ))) return;
+    if (action === "accept" && !(await this._requestConfirmation(
+      `„${rule.label}“ wird mit Priorität 0 aktiv. Bestehende Buchungen bleiben unverändert. Für offene Buchungen kannst du danach „Regeln erneut anwenden“ wählen.`,
+      { title: "Regel übernehmen?", confirmLabel: "Regel aktivieren" },
+    ))) return;
+    this._smartBusy = action;
+    this._ruleMessage = "";
+    this._render();
+    try {
+      const result = await this._postRule(RULE_SUGGESTIONS_URL, {
+        action, id: item?.id, revision: item?.revision, variant: selected,
+        agent: action === "assist" ? agent : undefined,
+      });
+      if (action === "assist") {
+        item.advice = result.choice;
+        return;
+      }
+      this._ruleMessage = {
+        accept: "Regel gespeichert. Bestehende Buchungen bleiben unverändert.",
+        reject: "Vorschlag abgelehnt.", reset: "Abgelehnte Vorschläge sind wieder zugelassen.",
+      }[action];
+      if (action === "accept") await this._loadRules({ fresh: true });
+      if (this._view === "rules" && this._ruleSection === "suggestions") await this._loadSmartRules();
+    } catch (error) {
+      this._ruleMessage = error.message || "Die Aktion ist fehlgeschlagen. Bitte erneut versuchen.";
+    } finally {
+      this._smartBusy = "";
+      if (this._view === "rules") {
+        this._render();
+        const focus = this.shadowRoot.querySelector(`[data-candidate="${index}"] [data-smart="assist"]`);
+        if (action === "assist" && focus) focus.focus({ preventScroll: true });
+        else this._focusContent();
+      }
+    }
+  }
+
   async _openRules() {
     if (!(await this._confirmDiscardUnsavedChanges())) return;
     this._view = "rules";
+    this._ruleSection = "overview";
+    this._smartRequest = null;
     this._resetRuleEditor();
     this._ruleMessage = "";
     const loading = this._loadRules();
@@ -2229,6 +2347,7 @@ class FinanzplanerPanel extends HTMLElement {
       return;
     }
     if (sourceBookingId) this._confirmedBookings.delete(sourceBookingId);
+    this._ruleSection = "overview";
     this._resetRuleEditor();
     this._ruleMessage = "Regel gespeichert. Bestätigte Buchungen bleiben unverändert.";
     try { await this._loadRules({ fresh: true }); } catch {
@@ -2266,7 +2385,7 @@ class FinanzplanerPanel extends HTMLElement {
 
   _acceptSuggestion(bookingId) {
     const booking = this._bookings.find((entry) => String(entry.id) === String(bookingId));
-    if (!booking || booking.status !== "suggested" || this._allocationSubmissions.has(String(bookingId))) return;
+    if (!booking || this._allocationSubmissions.has(String(bookingId))) return;
     const accepted = acceptSuggestionDraft(booking);
     if (!accepted.allocations.length) return;
     this._allocationDrafts.set(String(accepted.bookingId), accepted.allocations);
@@ -4527,6 +4646,18 @@ class FinanzplanerPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-action='resolved']").forEach((button) => button.addEventListener("click", () => this._openResolvedBookings()));
     this.shadowRoot.querySelectorAll("[data-action='apply-rules']").forEach((button) => button.addEventListener("click", () => this._applyRules()));
     this.shadowRoot.querySelectorAll("[data-action='rules']").forEach((button) => button.addEventListener("click", () => this._openRules()));
+    this.shadowRoot.querySelectorAll("[data-rule-section]").forEach((button) => button.addEventListener("click", () => {
+      if (this._smartBusy || button.dataset.ruleSection === this._ruleSection) return;
+      this._ruleMessage = "";
+      if (button.dataset.ruleSection === "suggestions") return this._loadSmartRules();
+      this._ruleSection = "overview";
+      this._smartRequest = null;
+      this._render();
+      this.shadowRoot.querySelector('[data-rule-section="overview"]')?.focus({ preventScroll: true });
+    }));
+    this.shadowRoot.querySelectorAll("[data-smart]").forEach((button) => button.addEventListener("click", () => {
+      this._smartAction(button.dataset.smart, Number(button.closest("[data-candidate]")?.dataset.candidate), Number(button.dataset.variant));
+    }));
     this.shadowRoot.querySelectorAll("[data-open-rule-editor]").forEach((button) => button.addEventListener("click", () => this._openRuleEditor(button.dataset.openRuleEditor)));
     this.shadowRoot.querySelector("[data-close-rule-editor]")?.addEventListener("click", () => this._closeRuleEditor());
     this.shadowRoot.querySelectorAll("[data-deactivate-rule]").forEach((button) => button.addEventListener("click", () => this._deactivateRule(button.dataset.deactivateRule)));
@@ -5577,11 +5708,75 @@ class FinanzplanerPanel extends HTMLElement {
     this._allocationForm(id)?.querySelector('[data-allocation-index="0"][data-allocation-field="target"]')?.focus();
   }
 
+  _smartRulesTemplate() {
+    if (this._smartError) return `<div class="empty-state" role="alert"><p>${escapeHtml(this._smartError)}</p><button class="section-action" data-smart="refresh">Erneut versuchen</button></div>`;
+    if (!this._smartRules) return '<p class="empty-state" role="status">Manuelle Zuordnungen werden lokal verglichen …</p>';
+    const { suggestions, training_count: count, dismissed_count: dismissed, agent } = this._smartRules;
+    const disabled = this._smartBusy ? " disabled" : "";
+    const exceptionSplit = (row) => row.allocations?.length
+      ? ` · ${escapeHtml(row.allocations.map((part) => this._ruleAllocationLabel(part, true)).join(" / "))}` : "";
+    const evidence = (label, rows) => rows.length ? `<details>
+      <summary>${escapeHtml(label)}</summary>
+      <ul>${rows.map((row) => `<li>${escapeHtml(formatDate(row.booking_date))} · ${escapeHtml(row.counterparty || "Ohne Gegenpartei")} · ${formatEuro(row.amount)}${exceptionSplit(row)}</li>`).join("")}</ul>
+    </details>` : "";
+    const results = suggestions.map((item, index) => {
+      const selected = item.selected || 0;
+      const { rule, hits, total, examples, exceptions, open } = item.variants[selected];
+      const conditions = this._conditionSummary(ruleConditionDraft(rule));
+      const rate = new Intl.NumberFormat("de-DE", { style: "percent", maximumFractionDigits: 1 }).format(hits / total);
+      const advice = {
+        A: item.variants.length > 1 ? "Assist empfiehlt die Regel ohne Betragsgrenzen." : "Assist empfiehlt diese Regel.",
+        B: "Assist empfiehlt die Variante mit Betragsgrenzen.",
+        C: "Assist empfiehlt, die Buchungen weiter manuell zu prüfen.",
+      }[item.advice];
+      return `<article class="smart-rule" data-candidate="${index}" aria-labelledby="candidate-${index}">
+        <div class="smart-rule-title"><h3 id="candidate-${index}">${escapeHtml(rule.label)}</h3>
+          <strong>${hits} von ${total} gleich zugeordnet · ${rate}</strong></div>
+        <p>${escapeHtml(conditions)}</p>
+        <ul class="smart-split">${rule.allocations.map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row, true))}</li>`).join("")}</ul>
+        ${item.variants.length > 1 ? `<div class="report-switcher" role="group" aria-label="Betragsgrenzen">
+          ${["Alle Beträge", "Beobachtete Spanne"].map((label, i) => `<button data-smart="variant" data-variant="${i}" aria-pressed="${selected === i}"${disabled}>${label}</button>`).join("")}
+        </div>` : ""}
+        <div class="smart-evidence">
+          ${evidence("Beispiele", examples)}
+          ${evidence(`Abweichungen (${total - hits})${total - hits > exceptions.length ? " · erste 5" : ""}`, exceptions)}
+          ${evidence(open.length === 1 ? "1 offene Buchung" : `${open.length} offene Buchungen`, open) || "<span>Keine offenen Treffer</span>"}
+        </div>
+        ${advice ? `<p role="status"><strong>${advice}</strong></p>` : ""}
+        <div class="rule-actions">
+          ${agent ? `<button class="section-action" data-smart="assist"${disabled}>Assist fragen</button>` : ""}
+          <button class="section-action" data-smart="reject"${disabled}>Ablehnen</button>
+          <button class="section-action" data-smart="edit"${disabled}>Bearbeiten</button>
+          <button class="section-action section-action--primary" data-smart="accept"${disabled}>Regel übernehmen</button>
+        </div>
+      </article>`;
+    }).join("");
+    return `<section class="smart-rules" aria-label="Intelligente Vorschläge">
+      <div class="rule-actions"><p>${count === 1 ? "Eine manuell bestätigte Buchung" : `${count} manuell bestätigte Buchungen`} ohne passende Regel. Vorschläge erscheinen ab drei Treffern und 90 % Übereinstimmung.</p>
+        ${dismissed ? `<button class="section-action" data-smart="reset"${disabled}>Ablehnungen zurücksetzen (${dismissed})</button>` : ""}
+        <button class="section-action" data-smart="refresh"${disabled}>Neu laden</button>
+      </div>
+      <details class="smart-method"><summary>Wie entstehen die Vorschläge?</summary>
+        <p>Der Finanzplaner vergleicht Gegenpartei oder Verwendungszweck auf demselben Konto und in derselben Zahlungsrichtung. Die Trefferquote zeigt, wie oft die bisherige Aufteilung übereinstimmt. Sie ist keine Vorhersage.</p>
+        <p>${this._smartRules.model_used ? "Ein kleines lokales neuronales Netz hilft, ähnlich gut belegte Vorschläge zu sortieren." : "Die Reihenfolge beruht auf den bisherigen Treffern. Für das lokale neuronale Netz fehlen noch unterschiedliche Beispiele."} Bestehende Regeln haben Vorrang. Neue Regeln starten mit Priorität 0.</p>
+        <p>${agent ? "Assist kann die Varianten auf Anfrage vergleichen. Du entscheidest, welche Regel du speicherst." : "Optional kannst du in den Einstellungen der Integration einen Assist-Agenten auswählen."}</p>
+      </details>
+      ${this._smartBusy ? `<p role="status">${this._smartBusy === "assist" ? "Assist prüft die Varianten …" : "Änderung wird gespeichert …"}</p>` : ""}
+      ${this._smartRules.available > suggestions.length ? `<p>Die ersten ${suggestions.length} von ${this._smartRules.available} Vorschlägen sind sichtbar. Nach dem Übernehmen oder Ablehnen rücken weitere nach.</p>` : ""}
+      ${results || '<p class="empty-state">Keine neuen Regelvorschläge. Bestätige weitere ähnliche Buchungen unter „Buchungen prüfen“.</p>'}
+    </section>`;
+  }
+
   _rulesTemplate() {
+    const smart = this._ruleSection === "suggestions";
+    const tabs = this._ruleEditingId || this._rulesLoading || this._rulesLoadFailed ? "" : `<div class="report-switcher" role="group" aria-label="Regelansicht">
+      <button data-rule-section="overview" aria-pressed="${!smart}"${this._smartBusy ? " disabled" : ""}>Meine Regeln</button>
+      <button data-rule-section="suggestions" aria-pressed="${smart}"${this._smartBusy ? " disabled" : ""}>Intelligente Vorschläge</button>
+    </div>`;
     const body = this._rulesLoading ? `<p class="empty-state" role="status">Regeln und Zuordnungsziele werden geladen …</p>`
       : this._rulesLoadFailed ? `<div class="empty-state"><p>Die Regelübersicht ist derzeit nicht verfügbar.</p><button class="table-edit-button" type="button" data-action="rules">Erneut laden</button></div>`
-        : this._ruleEditingId ? this._ruleFormTemplate() : this._rulesOverviewTemplate();
-    return this._shellTemplate(`<main class="main" id="content" tabindex="-1"><div class="accounts-view rules-view"><div class="accounts-view-header"><div><h2>Regeln</h2><p>Verwalte Vorschläge für Buchungsaufteilungen. Du bestätigst jede Aufteilung in der Prüfliste.</p></div><div class="accounts-actions"><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button><button class="review-action" type="button" data-action="review">Buchungen prüfen ${icon("arrowRight", 18)}</button></div></div>${body}</div></main>`);
+        : this._ruleEditingId ? this._ruleFormTemplate() : smart ? this._smartRulesTemplate() : this._rulesOverviewTemplate();
+    return this._shellTemplate(`<main class="main" id="content" tabindex="-1"><div class="accounts-view rules-view"><div class="accounts-view-header"><div><h2>Regeln</h2><p>Aktive Regeln ordnen eindeutige Treffer beim Import automatisch zu.</p></div><div class="accounts-actions"><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button><button class="review-action" type="button" data-action="review">Buchungen prüfen ${icon("arrowRight", 18)}</button></div></div>${tabs}${body}</div></main>`);
   }
 
   _bookingRuleHintTemplate(booking, index) {
@@ -5592,9 +5787,14 @@ class FinanzplanerPanel extends HTMLElement {
     if (booking.status === "duplicate") {
       return `<section class="booking-rule-hint booking-rule-hint--conflict" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}</h3><p>Diese Buchung wurde bereits importiert. Prüfe die Details und lösche sie, falls sie nicht zusätzlich übernommen werden soll.</p></section>`;
     }
-    if (booking.status === "suggested" && booking.suggestion) {
-      const suggestion = booking.suggestion;
-      return `<section class="booking-rule-hint" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}: ${escapeHtml(suggestion.rule_label || suggestion.rule_id)}</h3><p>${escapeHtml(suggestion.reason || "Passende Regel gefunden.")}</p><ul>${(suggestion.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row))}</li>`).join("")}</ul><p>Die Übernahme füllt nur den Entwurf. Erst „Aufteilung speichern“ bestätigt die Buchung.</p><button class="table-edit-button" type="button" data-accept-suggestion="${escapeHtml(booking.id)}"${this._allocationSubmissions.has(String(booking.id)) || !suggestion.allocations?.length ? " disabled" : ""}>Vorschlag übernehmen</button></section>`;
+    const learned = booking.status === "unresolved" && !conflictIds.length && booking.smart_suggestion;
+    if (learned || (booking.status === "suggested" && booking.suggestion)) {
+      const suggestion = learned || booking.suggestion;
+      const title = learned ? "Intelligenter Vorschlag" : status;
+      const reason = learned
+        ? `${suggestion.hits} von ${suggestion.total} ähnlichen Buchungen wurden so zugeordnet.`
+        : suggestion.reason || "Passende Regel gefunden.";
+      return `<section class="booking-rule-hint" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(title)} · ${escapeHtml(suggestion.label || suggestion.rule_label || suggestion.rule_id)}</h3><p>${escapeHtml(reason)}</p><ul>${(suggestion.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row))}</li>`).join("")}</ul><p>Die Übernahme füllt nur den Entwurf. Erst „Aufteilung speichern“ bestätigt die Buchung.</p><button class="table-edit-button" type="button" data-accept-suggestion="${escapeHtml(booking.id)}"${this._allocationSubmissions.has(String(booking.id)) || !suggestion.allocations?.length ? " disabled" : ""}>Vorschlag übernehmen</button></section>`;
     }
     if (conflictIds.length || booking.status === "conflict") {
       const rules = conflictIds.map((id) => this._rules.find((rule) => rule.id === id));

@@ -1261,6 +1261,79 @@ test("accepting a suggestion changes only its draft and permits explicit confirm
   assert.equal(booking.status, "suggested");
 });
 
+test("intelligent booking hints fill the draft only and never override a conflict", () => {
+  const panel = ruleTestPanel();
+  const booking = {
+    id: "pending", status: "unresolved", amount: -42,
+    smart_suggestion: { label: "<Markt>", hits: 9, total: 10,
+      allocations: [{ target: "household", amount: 42, category_id: "food" }] },
+  };
+  panel._bookings = [booking];
+  panel._hass = { fetchWithAuth: () => assert.fail("Draft must not send a request") };
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /Intelligenter Vorschlag · &lt;Markt&gt;/);
+  assert.match(hint, /9 von 10/);
+  panel._acceptSuggestion("pending");
+  assert.equal(panel._allocationDrafts.get("pending")[0].category_id, "food");
+  assert.equal(booking.status, "unresolved");
+  for (const state of [{ conflicts: ["a", "b"] }, { status: "duplicate" }, { status: "resolved" }]) {
+    const blocked = { ...booking, ...state };
+    assert.deepEqual(utils.suggestionDraft(blocked), []);
+    assert.doesNotMatch(panel._bookingRuleHintTemplate(blocked, 0), /Intelligenter Vorschlag/);
+  }
+});
+
+test("smart rule variants show historical evidence and only ask the configured agent explicitly", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "rules";
+  const rule = { label: "Markt", priority: 0, counterparty: "Markt", allocations: [{ target: "household", share_percent: 100 }] };
+  const example = { booking_date: "2026-03-10", counterparty: "<Markt>", amount: -10 };
+  const variant = { rule, hits: 9, total: 10, examples: [example], exceptions: [example], open: [example] };
+  const item = { id: "key", revision: "preview", variants: [variant, { ...variant, rule: { ...rule, amount_max: 20 }, open: [] }] };
+  panel._smartRules = { training_count: 10, suggestions: [item], dismissed_count: 0 };
+  const markup = panel._smartRulesTemplate();
+  assert.match(markup, /9 von 10 gleich zugeordnet · 90/);
+  assert.match(markup, /1 offene Buchung/);
+  assert.match(markup, /Abweichungen/);
+  assert.match(markup, /&lt;Markt&gt;/);
+  assert.doesNotMatch(markup, /Assist fragen/);
+  panel._smartRules.agent = "conversation.test";
+  assert.match(panel._smartRulesTemplate(), /Assist fragen/);
+  await panel._smartAction("variant", 0, 1);
+  assert.match(panel._smartRulesTemplate(), /Keine offenen Treffer/);
+  let calls = 0;
+  panel._postRule = async (url, data) => {
+    calls++;
+    assert.equal(url, "/api/finanzplaner/rules/suggestions");
+    assert.equal(data.agent, "conversation.test");
+    assert.equal(data.action, "assist");
+    return { choice: "B" };
+  };
+  panel._requestConfirmation = async () => false;
+  await panel._smartAction("assist", 0);
+  assert.equal(calls, 0);
+  panel._requestConfirmation = async () => true;
+  await panel._smartAction("assist", 0);
+  assert.equal(calls, 1);
+  assert.match(panel._smartRulesTemplate(), /Assist empfiehlt die Variante mit Betragsgrenzen/);
+  await panel._smartAction("edit", 0);
+  assert.equal(panel._ruleEditingId, "new");
+  assert.equal(panel._ruleDraft.priority, "0");
+  assert.ok(panel._ruleHasChanges());
+  assert.equal(calls, 1);
+});
+
+test("smart rules distinguish loading, empty and failed analysis with recovery", () => {
+  const panel = ruleTestPanel();
+  assert.match(panel._smartRulesTemplate(), /lokal verglichen/);
+  panel._smartRules = { training_count: 2, suggestions: [], dismissed_count: 1 };
+  assert.match(panel._smartRulesTemplate(), /Keine neuen Regelvorschläge/);
+  assert.match(panel._smartRulesTemplate(), /Ablehnungen zurücksetzen/);
+  panel._smartError = "Fehler <offline>";
+  assert.match(panel._smartRulesTemplate(), /&lt;offline&gt;/);
+  assert.match(panel._smartRulesTemplate(), /Erneut versuchen/);
+});
+
 test("rule validation rejects bad shares, duplicate targets and unavailable references", () => {
   const panel = ruleTestPanel();
   const draft = validRuleDraft();

@@ -1296,6 +1296,25 @@ def _unresolved_rule_suggestion(reason: str) -> dict[str, object]:
     }
 
 
+def rule_match_fields(booking: dict[str, Any]) -> dict[str, Any]:
+    """Normalize once for both the rule engine and historical previews."""
+    amount = _money(booking.get("amount", 0))
+    return {
+        "amount": abs(amount),
+        "direction": booking.get("direction") or ("income" if amount >= 0 else "expense"),
+        "counterparty_account": normalize_account_reference(booking.get("counterparty_account", "")),
+        "account_id": _normalized_match_text(
+            booking.get("account_id"), "Die Konto-ID", required=False
+        ),
+        "counterparty": _normalized_match_text(
+            booking.get("counterparty"), "Die Gegenpartei", required=False
+        ),
+        "purpose_contains": _normalized_match_text(
+            booking.get("purpose"), "Der Verwendungszweck", required=False
+        ),
+    }
+
+
 def rule_suggestion(
     booking: dict[str, object],
     rules: list[dict[str, object]],
@@ -1310,26 +1329,11 @@ def rule_suggestion(
     if not isinstance(booking, dict) or not isinstance(rules, list):
         return _unresolved_rule_suggestion("Die Buchungs- oder Regeldaten sind ungültig.")
     try:
-        amount = _money(booking.get("amount", 0))
-        if abs(amount) <= 0:
+        normalized_booking = rule_match_fields(booking)
+        if normalized_booking["amount"] <= 0:
             return _unresolved_rule_suggestion("Der Buchungsbetrag muss positiv sein.")
-    except (InvalidOperation, ValueError, TypeError):
+    except (InvalidOperation, TypeError):
         return _unresolved_rule_suggestion("Der Buchungsbetrag ist ungültig.")
-    try:
-        normalized_booking = {
-            "amount": abs(amount),
-            "direction": booking.get("direction") or ("income" if amount >= 0 else "expense"),
-            "counterparty_account": normalize_account_reference(booking.get("counterparty_account", "")),
-            "account_id": _normalized_match_text(
-                booking.get("account_id"), "Die Konto-ID", required=False
-            ),
-            "counterparty": _normalized_match_text(
-                booking.get("counterparty"), "Die Gegenpartei", required=False
-            ),
-            "purpose_contains": _normalized_match_text(
-                booking.get("purpose"), "Der Verwendungszweck", required=False
-            ),
-        }
     except ValueError:
         return _unresolved_rule_suggestion(
             "Die Matching-Felder der Buchung sind ungültig."

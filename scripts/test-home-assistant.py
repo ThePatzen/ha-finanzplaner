@@ -100,16 +100,17 @@ async def check_access(hass, entry, session, api):
         options = hass.config_entries.options
         flow = await options.async_init(entry.entry_id)
         schema = flow["data_schema"].schema
+        assert "rule_agent" in schema
         selector = schema["allowed_user_ids"]
         assert {o["value"] for o in selector.config["options"]} == {member_id, other_id}
         field = next(key for key in schema if key == "allowed_user_ids")
         assert field.description["suggested_value"] == entry.options.get("allowed_user_ids", [])
-        result = await options.async_configure(
-            flow["flow_id"], user_input={"allowed_user_ids": selected} if selected else {}
-        )
+        submitted = {"allowed_user_ids": selected, "rule_agent": "conversation.test"} if selected else {}
+        result = await options.async_configure(flow["flow_id"], user_input=submitted)
         assert result["type"] == "create_entry", result["type"]
         await hass.async_block_till_done()
         assert entry.options["allowed_user_ids"] == selected
+        assert entry.options.get("rule_agent") == submitted.get("rule_agent")
 
     admin_id, admin = await create_login("Admin", GROUP_ID_ADMIN)
     member_id, member = await create_login("Alex", GROUP_ID_USER)
@@ -146,6 +147,9 @@ async def check_access(hass, entry, session, api):
     await check_overview(admin, 200)
     await check_overview(member, 200)
     await check_overview(other, 403)
+    async with session.get(f"{api}/rules/suggestions", headers=member) as response:
+        assert response.status == 200
+        assert (await response.json())["agent"] == "conversation.test"
 
     count = 0
     for route in hass.http.app.router.routes():
@@ -156,7 +160,7 @@ async def check_access(hass, entry, session, api):
         async with session.request(route.method, url, headers=other) as response:
             assert response.status == 403, (path, route.method, response.status)
         count += 1
-    assert count >= 48, count
+    assert count >= 50, count
 
     try:
         await hass.services.async_call(

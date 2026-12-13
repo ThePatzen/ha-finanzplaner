@@ -177,9 +177,9 @@ export function ruleSelectionState(rules = [], selectedIds = []) {
 }
 
 export function suggestionDraft(booking) {
-  return booking?.status === "suggested"
-    ? (booking.suggestion?.allocations || []).map((row) => ({ ...row }))
-    : [];
+  const suggestion = booking?.status === "suggested" ? booking.suggestion
+    : booking?.status === "unresolved" && !conflictRuleIds(booking).length ? booking.smart_suggestion : null;
+  return (suggestion?.allocations || []).map((row) => ({ ...row }));
 }
 
 export function ruleStatusLabel(status) {

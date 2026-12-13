@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.24.1](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.25.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -86,9 +86,9 @@ nicht gespeichert.
 ### Aktualisieren und entfernen
 
 - **Update** – Erstelle zuerst ein Backup. Installiere die neue Version über
-  Marketplace oder HACS und starte Home Assistant neu. Beim Update von einer
-  Version vor 0.23.0 stellt Finanzplaner den lokalen Speicher automatisch auf Version 4 um.
-  Bestehende [Buchungsregeln](#buchungsregeln) werden als UND-Gruppen übernommen.
+  Marketplace oder HACS und starte Home Assistant neu. Der lokale Speicher
+  wird automatisch auf Version 5 aktualisiert. Bestehende Regeln, Aufteilungen
+  und Kontoverknüpfungen bleiben erhalten.
 - **Entfernen** – Lösche zuerst den Eintrag unter **Einstellungen → Geräte &
   Dienste → Finanzplaner**. Deinstalliere danach das Paket über Marketplace
   oder HACS und starte Home Assistant neu. Die lokal gespeicherten
@@ -226,6 +226,53 @@ Wenn die CAMT-Kontoreferenz des Absenders oder Empfängers zu einem konfiguriert
 Kontoinhaber und Zuordnungsziele stammen aus den vorhandenen Home-Assistant-`person.*`-Entitäten; zusätzlich steht `Haushalt` für gemeinsame Konten und Ausgaben bereit. Kontoinhaber beschreiben nur die Zahlungsquelle. Sie werden nicht automatisch auf bestehende oder neue Buchungen übertragen.
 
 ## Buchungsregeln
+
+### Intelligente Vorschläge
+
+Öffne **Regeln → Intelligente Vorschläge**. Der Finanzplaner sucht lokal in
+manuell bestätigten Buchungen nach wiederkehrenden Aufteilungen. Konto und
+Zahlungsrichtung müssen übereinstimmen. Hinzu kommt ein gemeinsamer Text in
+der Gegenpartei oder im Verwendungszweck. Automatische Zuordnungen, Duplikate,
+interne Umbuchungen und bereits von aktiven Regeln erfasste Fälle bleiben außen vor.
+
+- Mindestens drei Buchungen müssen dieselbe Aufteilung haben. Der Anteil unter
+  den passenden Buchungen muss mindestens 90 % betragen. Das ist eine
+  historische Trefferquote. Neue Buchungen können davon abweichen.
+- Vergleiche **Alle Beträge** und **Beobachtete Spanne**, soweit beide Varianten
+  die Kriterien erfüllen. Die Vorschau zeigt Beispiele, Abweichungen und alle
+  offenen Treffer der ausgewählten Variante, über Monatsgrenzen hinweg.
+- **Regel übernehmen** aktiviert nach Bestätigung eine neue Regel mit Priorität 0.
+  **Bearbeiten** öffnet den gewohnten Regeleditor. Vorhandene Buchungen bleiben
+  unverändert. Verwende bei Bedarf **Regeln erneut anwenden** in der Prüfliste.
+- **Ablehnen** blendet das Muster für den gemeinsamen Haushalt aus. Über
+  **Ablehnungen zurücksetzen** kannst du diese Auswahl wieder aufheben.
+
+In **Buchungen prüfen** erscheint bei passenden offenen Buchungen ein
+**Intelligenter Vorschlag**. **Vorschlag übernehmen** füllt die Aufteilung als
+Entwurf aus. Prüfe den Betrag und die Zuordnung. Erst **Aufteilung speichern**
+bestätigt die Buchung. Dabei entsteht keine neue Regel.
+
+Das lokale neuronale Netz hilft bei der Sortierung ähnlich gut belegter
+Vorschläge, sobald mindestens acht verwertbare Buchungen, unterschiedliche
+Aufteilungen und wiederholte Beispiele vorliegen. Bis dahin funktionieren die
+Vorschläge anhand der Treffer und Aufteilungen. Das Modell wird bei Bedarf
+lokal berechnet und nur im Arbeitsspeicher gehalten.
+
+### Optionaler Vergleich mit Home Assistant Assist
+
+Unter **Einstellungen → Geräte & Dienste → Finanzplaner → Konfigurieren**
+kann ein Administrator einen Assist-Agenten auswählen, beispielsweise
+**Codex Assist**. Lass das Feld für rein lokale Vorschläge frei.
+
+Nur wenn du **Assist fragen** auswählst und den Versand bestätigst, sendet der
+Finanzplaner die Bedingungsarten und Trefferzahlen der Varianten an den
+gewählten Agenten. Namen, Kontonummern, Beträge, IDs und Buchungstexte sind
+nicht Teil der Anfrage. Je nach Agent kann ein externer Dienst beteiligt sein.
+Der Agent kann eine Variante empfehlen oder zur manuellen Prüfung raten.
+Er kann über diese Funktion keine Regel anlegen oder Buchung ändern.
+Versteht der Agent die Anfrage nicht, bleibt die lokale Vorschau verfügbar.
+
+### Regeln verwalten
 
 Öffne `Regeln` und wähle `Regel anlegen`. Gib der Regel einen Namen und wähle unter `Bedingungen` die Verknüpfung. Bei **UND** müssen alle Bedingungen zutreffen. Bei **ODER** reicht eine. Über `Bedingung hinzufügen` kannst du dasselbe Feld mehrfach verwenden. Mit `Gruppe hinzufügen` verschachtelst du Bedingungen bis zu acht Ebenen tief. Jede Gruppe braucht mindestens eine Bedingung.
 

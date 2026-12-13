@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import asyncio
 import base64
+from copy import deepcopy
 from functools import wraps
 import hashlib
 import io
+import logging
 import re
 from typing import Any
 from uuid import uuid4
@@ -15,9 +18,9 @@ import zipfile
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
-from . import planning
+from . import planning, smart_rules
 from .access import can_access
-from .const import DOMAIN
+from .const import CONF_RULE_AGENT, DOMAIN
 from .core import (
     Booking,
     CATALOG_KINDS,
@@ -70,6 +73,8 @@ from .importers.excel_template import (
 )
 
 
+_LOGGER = logging.getLogger(__name__)
+
 EXCEL_MAX_BYTES = 10 * 1024 * 1024
 BANK_MAX_BYTES = 10 * 1024 * 1024
 BANK_MAX_FILES = 500
@@ -85,7 +90,7 @@ _OPAQUE_ID_PATTERN = re.compile(
     r"catalog-(?:category|area|project)-[0-9a-f]{16})"
 )
 _OPAQUE_ID_FIELDS = frozenset({
-    "plan_item_id", "transfer_id", "suggestion",
+    "plan_item_id", "transfer_id", "suggestion", "revision",
     "id", "rule_id", "account_id", "booking_id", "category_id", "area_id",
     "project_id", "parent_id", "pet_id", "feed_profile_id", "conflicts", "conflict_rule_ids", "duplicate_of",
 })
@@ -2106,6 +2111,159 @@ class PlanItemView(FinanzplanerView):
         )
 
 
+async def _save_new_rule(coordinator, values):
+    now = datetime.now(timezone.utc).isoformat()
+    rule = {"id": uuid4().hex, **values, "created_at": now, "updated_at": now}
+    _append_rule(coordinator, rule)
+    await coordinator.store.async_save()
+    await coordinator.async_refresh_data()
+    return rule
+
+
+async def _rule_analysis(coordinator, hass):
+    """Reuse a single background job until a data write or a change in HA persons."""
+    store = coordinator.store
+    targets = _valid_plan_targets(hass)
+    key = (store.revision, targets)
+    cached = getattr(coordinator, "rule_analysis", None)
+    if cached and cached[0] == key:
+        return await asyncio.shield(cached[1])
+
+    # Copy only normalized fields, never uploaded bank files or source records.
+    columns = ("id", "status", "amount", "direction", "currency", "booking_date",
+               "account_id", "counterparty", "counterparty_account", "purpose",
+               "allocations", "matched_rule", "duplicate_of", "transfer_id")
+    bookings = []
+    for row in store.data.get("bookings", []):
+        if not isinstance(row, dict) or row.get("status") not in ("resolved", "unresolved"):
+            continue
+        if row.get("matched_rule") or row.get("duplicate_of") or row.get("transfer_id"):
+            continue
+        snapshot = {field: row[field] for field in columns if field in row}
+        if isinstance(row.get("allocations"), list):
+            snapshot["allocations"] = [dict(a) for a in row["allocations"] if isinstance(a, dict)]
+            if len(snapshot["allocations"]) != len(row["allocations"]):
+                continue
+        bookings.append(snapshot)
+    rules = deepcopy(_rule_list(coordinator))
+    dismissed = set(store.data.get("dismissed_rule_suggestions", []))
+    refs = deepcopy(dict(accounts=_rule_accounts(coordinator), catalogs=_rule_catalogs(coordinator),
+                         pets=_pet_records(coordinator), valid_targets=targets))
+
+    def evaluate():
+        return smart_rules.analyze(bookings, rules, dismissed, **refs)
+
+    job = asyncio.ensure_future(hass.async_add_executor_job(evaluate))
+    coordinator.rule_analysis = (key, job)
+    try:
+        return await asyncio.shield(job)
+    except Exception:
+        if coordinator.rule_analysis[1] is job:
+            coordinator.rule_analysis = None
+        raise
+
+
+def _rule_agent(hass):
+    entry = hass.config_entries.async_get_entry(next(iter(hass.data[DOMAIN])))
+    agent = entry.options.get(CONF_RULE_AGENT) if entry else None
+    return agent if isinstance(agent, str) and agent.startswith("conversation.") else None
+
+
+async def _ask_rule_agent(hass, agent, suggestion, context):
+    """The agent can only choose between locally verified variants or abstain."""
+    if not agent or not hass.services.has_service("conversation", "process"):
+        raise web.HTTPBadRequest(text="Der konfigurierte Assist-Agent ist nicht verfügbar.")
+    lines = [
+        "Bewerte ausschließlich diese Statistik ohne Werkzeuge oder Aktionen. "
+        "Welche Zuordnungsregel ist zuverlässig und deckt möglichst viele offene Fälle ab? "
+        "Antworte nur mit A oder B für eine angebotene Variante oder C für manuell prüfen."
+    ]
+    for code, variant in zip("AB", suggestion["variants"]):
+        fields = [next(iter(item)) for item in variant["rule"]["conditions"]["items"]]
+        lines.append(
+            f"{code}: {', '.join(fields)}. Übereinstimmung {variant['hits']} von "
+            f"{variant['total']}, offene Fälle {len(variant['open'])}."
+        )
+    try:
+        async with asyncio.timeout(30):
+            result = await hass.services.async_call(
+                "conversation", "process",
+                {"text": "\n".join(lines), "agent_id": agent, "language": "de"},
+                blocking=True, return_response=True, context=context,
+            )
+        response = result["response"]
+        answer = response["speech"]["plain"]["speech"].strip().upper().rstrip(".")
+        if response.get("response_type") == "error" or answer not in ("A", "B", "C"):
+            raise ValueError
+        if answer == "B" and len(suggestion["variants"]) < 2:
+            raise ValueError
+    except Exception:
+        raise web.HTTPBadRequest(
+            text="Assist konnte keine Variante empfehlen. Du kannst den Vorschlag lokal prüfen."
+        ) from None
+    return {"choice": answer}
+
+
+class RuleSuggestionsView(FinanzplanerView):
+    """Preview and explicitly accept or dismiss local rule candidates."""
+
+    url = "/api/finanzplaner/rules/suggestions"
+    name = "api:finanzplaner:rules:suggestions"
+    requires_auth = True
+
+    async def get(self, request: web.Request) -> web.Response:
+        hass = request.app["hass"]
+        coordinator = _coordinator(hass)
+        if coordinator is None:
+            raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
+        result = await _rule_analysis(coordinator, hass)
+        public = {key: value for key, value in result.items() if key != "hints"}
+        return self.json(_response_payload({**public, "agent": _rule_agent(hass)}))
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass = request.app["hass"]
+        coordinator = _coordinator(hass)
+        if coordinator is None:
+            raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest(text="Ungültige Anfrage.") from None
+        action = payload.get("action") if isinstance(payload, dict) else None
+        store = coordinator.store
+        if action == "reset":
+            store.data["dismissed_rule_suggestions"] = []
+            await store.async_save()
+            return self.json({"reset": True})
+        if action not in ("accept", "reject", "assist"):
+            raise web.HTTPBadRequest(text="Unbekannte Aktion.")
+        revision = store.revision
+        analysis = await _rule_analysis(coordinator, hass)
+        candidate = next((item for item in analysis["suggestions"]
+                          if item["id"] == payload.get("id")
+                          and item["revision"] == payload.get("revision")), None)
+        if not candidate or revision != store.revision or _coordinator(hass) is not coordinator:
+            raise web.HTTPBadRequest(text="Der Vorschlag hat sich geändert. Bitte neu laden.")
+        if action == "assist":
+            agent = _rule_agent(hass)
+            if agent != payload.get("agent"):
+                raise web.HTTPBadRequest(text="Der Assist-Agent hat sich geändert. Bitte neu laden.")
+            return self.json(await _ask_rule_agent(hass, agent, candidate, self.context(request)))
+        if action == "reject":
+            store.data.setdefault("dismissed_rule_suggestions", []).append(candidate["id"])
+            await store.async_save()
+            return self.json({"rejected": True})
+        index = payload.get("variant", 0)
+        if type(index) is not int or not 0 <= index < len(candidate["variants"]):
+            raise web.HTTPBadRequest(text="Ungültige Variante.")
+        try:
+            values = _validated_rule(candidate["variants"][index]["rule"], coordinator, hass)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        rule = await _save_new_rule(coordinator, values)
+        return self.json({"rule": rule_payload(rule)})
+
+
 class RulesView(FinanzplanerView):
     """List and create local booking-allocation rules."""
 
@@ -2158,16 +2316,7 @@ class RulesView(FinanzplanerView):
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        rule = {
-            "id": uuid4().hex,
-            **values,
-            "created_at": now_iso,
-            "updated_at": now_iso,
-        }
-        _append_rule(coordinator, rule)
-        await coordinator.store.async_save()
-        await coordinator.async_refresh_data()
+        rule = await _save_new_rule(coordinator, values)
         account_id = _rule_account_id(rule)
         account = (
             _rule_accounts(coordinator).get(account_id)
@@ -2694,9 +2843,19 @@ class BookingHistoryView(FinanzplanerView):
         conflicts = {}
         if coordinator:
             conflicts = await _open_booking_conflicts(coordinator, request.app["hass"], page)
+        hints = {}
+        if coordinator and any(item.get("status") == "unresolved" for item in page):
+            try:
+                analysis = await _rule_analysis(coordinator, request.app["hass"])
+                hints = analysis["hints"]
+            except Exception:
+                # A failed optional analysis must never prevent manual review.
+                _LOGGER.warning("Local suggestions unavailable for the booking review")
         projected = []
         for item in page:
             booking = _booking_response_projection(item, accounts, request.app["hass"])
+            if item.get("id") not in conflicts and (hint := hints.get(item.get("id"))):
+                booking["smart_suggestion"] = hint
             if item.get("id") in conflicts:
                 booking["conflicts"] = conflicts[item["id"]]
             projected.append(booking)

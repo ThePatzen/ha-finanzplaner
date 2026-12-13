@@ -8,6 +8,34 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.25.0] – 2026-12-13
+
+### Intelligente Regeln und Buchungsprüfung
+
+- Unter **Regeln → Intelligente Vorschläge** lassen sich wiederkehrende
+  Aufteilungen prüfen, bearbeiten, ablehnen oder als neue Regel bestätigen.
+  Beispiele, Abweichungen und offene Treffer helfen beim Vergleich.
+- In **Buchungen prüfen** kannst du einen intelligenten Vorschlag in die
+  Aufteilung übernehmen. Gespeichert wird erst nach deiner Bestätigung.
+- Vorschläge erscheinen ab drei gleich zugeordneten Buchungen und mindestens
+  90 % historischer Übereinstimmung. Bei ausreichenden Beispielen hilft ein
+  kleines lokales neuronales Netz bei der Sortierung.
+
+### Optionaler Vergleich mit Assist
+
+- Wähle bei Bedarf unter **Einstellungen → Geräte & Dienste → Finanzplaner →
+  Konfigurieren** einen Assist-Agenten aus. Ohne Auswahl bleibt die Auswertung lokal.
+- Erst nach Bestätigung von **Assist fragen** erhält der Agent die Arten der
+  Bedingungen und Trefferzahlen. Je nach Agent kann ein externer Dienst
+  beteiligt sein. Namen, Beträge und Buchungstexte bleiben lokal.
+
+### Update
+
+- Erstelle ein Backup und starte Home Assistant nach dem Update neu.
+  Der Finanzplaner aktualisiert den Speicher automatisch auf Version 5
+  und merkt sich abgelehnte Vorschläge. Bestehende Buchungszuordnungen,
+  Regeln und Freigaben bleiben erhalten.
+
 ## [0.24.1] – 2026-12-13
 
 ### Seitenleiste

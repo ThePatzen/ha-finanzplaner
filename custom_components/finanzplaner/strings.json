@@ -16,10 +16,14 @@
   "options": {
     "step": {
       "init": {
-        "title": "Zugriff auf den Finanzplaner",
+        "title": "Zugriff und Regelvorschläge",
         "description": "Administratoren haben immer Zugriff. Ausgewählte Benutzer dürfen alle Haushaltsdaten ansehen, bearbeiten und exportieren. Bei leerer Auswahl haben nur Administratoren Zugriff. Die Sensoren bleiben für alle sichtbar.",
         "data": {
-          "allowed_user_ids": "Weitere Benutzer"
+          "allowed_user_ids": "Weitere Benutzer",
+          "rule_agent": "Assist-Agent für Regelvorschläge"
+        },
+        "data_description": {
+          "rule_agent": "Leer lassen für rein lokale Vorschläge. Auf Anfrage erhält der Agent Anzahlen und Bedingungsarten. Externe Anbieter können diese verarbeiten."
         }
       }
     },

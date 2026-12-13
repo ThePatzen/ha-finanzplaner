@@ -38,6 +38,21 @@ Der Laufzeitfluss führt vom Config Flow über den Coordinator zu Storage und
 Core. Daraus werden authentifizierte HTTP-Views sowie Sensoren und Services
 bedient.
 
+### Lokale Regelvorschläge
+
+`smart_rules.py` ermittelt aus manuellen Bestätigungen Vorschläge und
+Aufteilungsentwürfe. `rule_learning.py` trainiert bei ausreichenden Beispielen
+ein kleines Netz auf Paaren von Buchungen. Sein Ähnlichkeitswert dient der
+Sortierung. Trefferquoten werden aus den tatsächlichen Zuordnungen berechnet.
+
+`http.py` führt die Analyse im Executor aus und teilt das Ergebnis zwischen
+Prüfliste und Regelansicht. Eine Änderung der Speicherversion im Arbeitsspeicher
+oder der verfügbaren HA-Personen macht den Zwischenspeicher ungültig.
+`GET /api/finanzplaner/rules/suggestions` liefert die Vorschauen, `POST`
+übernimmt, verwirft oder vergleicht eine Variante bzw. setzt Ablehnungen zurück.
+Der optionale Aufruf von `conversation.process` nutzt den Benutzerkontext.
+Freitext des Agenten wird weder angezeigt noch ausgeführt.
+
 ## 4. Import-Datenfluss
 
 Hochgeladene MT940-, CAMT.053- oder Excel-Daten werden geparst und als

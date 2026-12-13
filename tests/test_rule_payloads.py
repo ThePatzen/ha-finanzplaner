@@ -101,7 +101,7 @@ class RuleStorageTests(unittest.TestCase):
         }
         original = deepcopy(old)
         migrated = storage.migrate_store_data(old, "Test")
-        self.assertEqual(migrated["version"], 4)
+        self.assertEqual(migrated["version"], 5)
         rule = migrated["rules"][0]
         self.assertEqual(rule["conditions"], {"operator": "and", "items": [
             {"account_id": "a"}, {"counterparty": "Markt"}, {"amount_min": 0},
@@ -296,9 +296,11 @@ class RuleViewTests(unittest.TestCase):
                     ],
                 }
                 self.save_count = 0
+                self.revision = 0
 
             async def async_save(self):
                 self.save_count += 1
+                self.revision += 1
 
         self.coordinator = coordinator_type()
         self.coordinator.store = FakeStore()
@@ -318,6 +320,7 @@ class RuleViewTests(unittest.TestCase):
 
         hass = types.SimpleNamespace(
             async_add_executor_job=run_job,
+            config_entries=types.SimpleNamespace(async_get_entry=lambda _: types.SimpleNamespace(options={})),
             data={DOMAIN: {"entry": self.coordinator}},
             states=types.SimpleNamespace(async_all=lambda: states),
         )
@@ -352,6 +355,116 @@ class RuleViewTests(unittest.TestCase):
                 }
             ],
         }
+
+    def _learning_history(self):
+        rows = self.coordinator.store.data["bookings"] = [
+            {"id": str(i), "account_id": "account-1", "counterparty": "Testladen",
+             "amount": -15.75, "booking_date": "2026-03-10", "status": "resolved",
+             "allocations": [{"target": "household", "amount": 15.75,
+                              "category_id": "category-groceries"}]}
+            for i in range(3)
+        ]
+        rows.append({**rows[0], "id": "open", "status": "unresolved", "allocations": [],
+                     "counterparty": "Testladen " + self.coordinator.store.data["accounts"][0]["iban"],
+                     "source_data": {"private": "do not send"}})
+        return rows
+
+    def test_smart_preview_reject_reset_and_explicit_acceptance(self):
+        async def run():
+            view = self.http.RuleSuggestionsView()
+            with self.assertRaises(self.unauthorized):
+                await view.get(self._request(authenticated=False))
+            rows = self._learning_history()
+            before = deepcopy(rows)
+            result = await view.get(self._request())
+            self.assertNotIn("hints", result)
+            self.assertNotIn("source_data", str(result))
+            self.assertNotIn(self.coordinator.store.data["accounts"][0]["iban"], str(result))
+            self.assertIsNone(result["agent"])
+            item = result["suggestions"][0]
+            args = {"id": item["id"], "revision": item["revision"]}
+            request = self._request()
+            request.query = {"status": "open"}
+            page = await self.http.BookingHistoryView().get(request)
+            booking = page["bookings"][0]
+            self.assertEqual(booking["status"], "unresolved")
+            self.assertEqual(booking["smart_suggestion"]["allocations"][0]["amount"], 15.75)
+            self.assertEqual(self.coordinator.store.save_count, 0)
+            await view.post(self._request({**args, "action": "reject"}))
+            self.assertFalse((await view.get(request))["suggestions"])
+            self.assertNotIn("smart_suggestion", (await self.http.BookingHistoryView().get(request))["bookings"][0])
+            await view.post(self._request({"action": "reset"}))
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**args, "action": "accept", "revision": "stale"}))
+            created = await view.post(self._request({**args, "action": "accept", "variant": 1}))
+            self.assertTrue(created["rule"]["active"])
+            self.assertEqual(created["rule"]["amount_min"], 15.75)
+            self.assertEqual(self.coordinator.store.save_count, 3)
+            self.assertEqual(self.coordinator.store.data["bookings"], before)
+            self.assertFalse((await view.get(request))["suggestions"])
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**args, "action": "accept"}))
+
+        asyncio.run(run())
+
+    def test_changed_preview_cannot_be_accepted_and_manual_review_survives_analysis_failure(self):
+        async def run():
+            rows = self._learning_history()
+            view = self.http.RuleSuggestionsView()
+            request = self._request()
+            item = (await view.get(request))["suggestions"][0]
+            rows[-1]["amount"] = -30
+            await self.coordinator.store.async_save()
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({
+                    "id": item["id"], "revision": item["revision"], "action": "accept",
+                }))
+            self.assertEqual(self.coordinator.store.save_count, 1)
+            request.query = {"status": "open"}
+            with patch.object(self.http, "_rule_analysis", side_effect=ValueError("test")):
+                with self.assertLogs(self.http.__name__, level="WARNING"):
+                    page = await self.http.BookingHistoryView().get(request)
+            self.assertEqual(page["bookings"][0]["id"], "open")
+            self.assertNotIn("smart_suggestion", page["bookings"][0])
+            self.assertEqual(self.coordinator.store.save_count, 1)
+
+        asyncio.run(run())
+
+    def test_optional_assist_only_receives_aggregate_statistics_and_cannot_create_rules(self):
+        async def run():
+            self._learning_history()
+            view = self.http.RuleSuggestionsView()
+            hass = self.app["hass"]
+            calls = []
+            reply = "B"
+
+            async def process(domain, service, data, **kwargs):
+                calls.append((domain, service, data, kwargs))
+                return {"response": {"speech": {"plain": {"speech": reply}}}}
+
+            hass.services = types.SimpleNamespace(has_service=lambda *_: True, async_call=process)
+            agent = "conversation.local_agent"
+            hass.config_entries.async_get_entry = lambda _: types.SimpleNamespace(options={"rule_agent": agent})
+            view.context = lambda _: "user-context"
+            result = await view.get(self._request())
+            item = result["suggestions"][0]
+            args = {"action": "assist", "id": item["id"], "revision": item["revision"]}
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**args, "agent": "conversation.other"}))
+            self.assertEqual(calls, [])
+            response = await view.post(self._request({**args, "agent": agent}))
+            self.assertEqual(response, {"choice": "B"})
+            domain, service, data, kwargs = calls[0]
+            self.assertEqual((domain, service, data["agent_id"]), ("conversation", "process", agent))
+            self.assertEqual(kwargs["context"], "user-context")
+            for secret in ("Testladen", "15.75", "category-groceries", "account-1", "do not send", "2026-03"):
+                self.assertNotIn(secret, data["text"])
+            reply = "Untrusted response"
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**args, "agent": agent}))
+            self.assertEqual(self.coordinator.store.save_count, 0)
+
+        asyncio.run(run())
 
     def test_rules_get_requires_authentication(self):
         with self.assertRaises(self.unauthorized) as raised:
@@ -1628,6 +1741,7 @@ class RuleRegistrationTests(unittest.TestCase):
 
         for view in (
             http.RulesView,
+            http.RuleSuggestionsView,
             http.RuleView,
             http.RuleFromBookingView,
             http.RuleExportView,

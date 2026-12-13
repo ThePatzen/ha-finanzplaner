@@ -16,10 +16,14 @@
   "options": {
     "step": {
       "init": {
-        "title": "Finanzplaner access",
+        "title": "Access and rule suggestions",
         "description": "Administrators always have access. Selected users can view, edit and export all household data. Leave the list empty for administrators only. Sensors remain visible to everyone.",
         "data": {
-          "allowed_user_ids": "Additional users"
+          "allowed_user_ids": "Additional users",
+          "rule_agent": "Assist agent for rule suggestions"
+        },
+        "data_description": {
+          "rule_agent": "Leave empty for local suggestions only. On request the agent receives counts and condition types. External providers may process them."
         }
       }
     },

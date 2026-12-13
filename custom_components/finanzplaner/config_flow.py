@@ -9,7 +9,13 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_ALLOWED_USER_IDS, CONF_HOUSEHOLD_NAME, DEFAULT_HOUSEHOLD_NAME, DOMAIN
+from .const import (
+    CONF_ALLOWED_USER_IDS,
+    CONF_HOUSEHOLD_NAME,
+    CONF_RULE_AGENT,
+    DEFAULT_HOUSEHOLD_NAME,
+    DOMAIN,
+)
 
 
 class FinanzplanerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -44,7 +50,7 @@ class FinanzplanerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class FinanzplanerOptionsFlow(config_entries.OptionsFlow):
-    """Let HA administrators grant access to additional household members."""
+    """Configure household access and the optional Assist agent."""
 
     def __init__(self, entry: config_entries.ConfigEntry) -> None:
         self._entry = entry
@@ -59,9 +65,11 @@ class FinanzplanerOptionsFlow(config_entries.OptionsFlow):
             selected = user_input.get(CONF_ALLOWED_USER_IDS, [])
             if not set(selected).issubset(available):
                 return self.async_abort(reason="users_changed")
-            return self.async_create_entry(
-                title="", data={**self._entry.options, CONF_ALLOWED_USER_IDS: selected}
-            )
+            options = {**self._entry.options, CONF_ALLOWED_USER_IDS: selected}
+            options.pop(CONF_RULE_AGENT, None)
+            if agent := user_input.get(CONF_RULE_AGENT):
+                options[CONF_RULE_AGENT] = agent
+            return self.async_create_entry(title="", data=options)
 
         choices = [
             selector.SelectOptionDict(value=user.id, label=f"{user.name or 'HA'} ({user.id[:8]})")
@@ -71,6 +79,10 @@ class FinanzplanerOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
+                vol.Optional(
+                    CONF_RULE_AGENT,
+                    description={"suggested_value": self._entry.options.get(CONF_RULE_AGENT)},
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="conversation")),
                 vol.Optional(
                     CONF_ALLOWED_USER_IDS,
                     description={"suggested_value": [uid for uid in current if uid in available]},

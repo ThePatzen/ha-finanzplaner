@@ -35,6 +35,7 @@ def empty_data(household_name: str = DEFAULT_HOUSEHOLD_NAME) -> dict[str, Any]:
         "original_uploads": [],
         "imports": [],
         "rules": [],
+        "dismissed_rule_suggestions": [],
         "goals": [],
         "scenarios": [],
     }
@@ -266,6 +267,12 @@ def _normalize_booking_allocations(
 
 def _normalize_rules(data: dict[str, Any]) -> None:
     """Keep existing rule records and replace malformed containers safely."""
+
+    dismissed = data.get("dismissed_rule_suggestions")
+    data["dismissed_rule_suggestions"] = list(dict.fromkeys(
+        key for key in dismissed if isinstance(key, str) and len(key) == 64
+        and all(char in "0123456789abcdef" for char in key)
+    )) if isinstance(dismissed, list) else []
 
     if not isinstance(data.get("rules"), list):
         data["rules"] = []
@@ -560,7 +567,7 @@ def migrate_store_data(
 ) -> dict[str, object]:
     """Upgrade legacy data without rewriting explicit v2 account links."""
 
-    if isinstance(stored, dict) and stored.get("version") in (2, 3, STORAGE_VERSION):
+    if isinstance(stored, dict) and stored.get("version") in (2, 3, 4, STORAGE_VERSION):
         return normalize_current_store_data(stored, household_name)
 
     data: dict[str, Any] = deepcopy(empty_data(household_name))
@@ -721,7 +728,7 @@ class FinanceStore:
                 old_minor_version: int,
                 old_data: dict[str, object],
             ) -> dict[str, object]:
-                if old_major_version in (2, 3):
+                if old_major_version in (2, 3, 4):
                     return normalize_current_store_data(old_data, household_name)
                 if old_major_version != 1:
                     raise NotImplementedError(
@@ -732,6 +739,7 @@ class FinanceStore:
         self._store = MigratingStore(hass, STORAGE_VERSION, STORAGE_KEY)
         self._household_name = household_name
         self.data: dict[str, Any] = empty_data(household_name)
+        self.revision = 0
 
     async def async_load(self) -> dict[str, Any]:
         stored = await self._store.async_load()
@@ -741,7 +749,9 @@ class FinanceStore:
             if version == STORAGE_VERSION
             else migrate_store_data(stored, self._household_name)
         )
+        self.revision += 1
         return self.data
 
     async def async_save(self) -> None:
+        self.revision += 1
         await self._store.async_save(self.data)

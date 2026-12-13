@@ -72,6 +72,7 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
         RuleExportView,
         RuleFromBookingView,
         RuleImportView,
+        RuleSuggestionsView,
         RuleView,
         ReportView,
         RulesView,
@@ -99,6 +100,7 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
     hass.http.register_view(RulesView)
     hass.http.register_view(RuleExportView)
     hass.http.register_view(RuleImportView)
+    hass.http.register_view(RuleSuggestionsView)
     hass.http.register_view(RuleView)
     hass.http.register_view(RuleFromBookingView)
     hass.http.register_view(UnresolvedBookingsView)

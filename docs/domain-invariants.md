@@ -22,7 +22,9 @@ Wechsel auf Version 3 behalten bestehende Kontoverknüpfungen, IDs und
 Snapshots ihre Bedeutung. Bestehende Planbeträge erhalten einen ersten
 Eintrag ohne Stichtag. Neue Beträge gelten ab ihrem jeweiligen Stichtag.
 Version 4 übernimmt die bisherigen Regelfelder als UND-Gruppe. Regel-IDs,
-Aufteilungen und historische Zuordnungen bleiben erhalten. Direkte
+Aufteilungen und historische Zuordnungen bleiben erhalten. Version 5 ergänzt
+`dismissed_rule_suggestions` mit SHA-256-Schlüsseln der abgelehnten Muster.
+Modellgewichte und Vorschauen werden nicht dauerhaft gespeichert. Direkte
 Änderungen an Home-Assistant-`.storage`-Dateien sind verboten. Maßgebliche
 Stellen sind `storage.py`, `core.py` und `tests/test_accounts_and_migration.py`.
 
@@ -59,6 +61,13 @@ Nur gültige, eindeutige Treffer mit höchster Priorität dürfen automatisch
 übernommen werden. Konflikte bleiben zur Prüfung offen. Die Regeln liegen in
 `core.py` und `http.py`; fokussierte Abdeckung bieten `tests/test_rules.py` und
 `tests/test_rule_payloads.py`.
+
+Intelligente Vorschläge verwenden nur manuelle Bestätigungen ohne bestehende
+Regeltreffer. Sie laufen getrennt vom automatischen Import. Der Lernalgorithmus
+darf weder Buchungen bestätigen noch Regelkonflikte auflösen. Eine direkte
+Regelübernahme prüft die Vorschauversion und die aktuellen Referenzen erneut.
+Der optionale Assist-Vergleich überträgt ausschließlich Feldarten und Anzahlen.
+Als Antwort gelten nur die angebotenen Varianten oder die manuelle Prüfung.
 
 ## 7. Planung
 
