@@ -6,8 +6,12 @@ Lokaler Finanzplan für gemeinsame Haushalte — mit Planwerten, Prognose, echte
 
 ## Aktueller Stand
 
-Version 0.20.2 behebt den Datumssensor „Nächste größere Zahlung“ und die Blocking-I/O-Warnungen beim Start. Sie umfasst außerdem die korrigierte Regelkonfliktanzeige, die Deduplizierung identischer Regeln beim Laden und Import sowie löschbare Importhistorie-Einträge, benutzerbezogene Seitengrößen, die getrennten Menüpunkte Aufgaben und Energie, den JSON-Export/-Import und das dauerhafte Löschen ausgewählter Regeln, prüfbare Duplikatbuchungen, wiederverwendbare Unterkategorien, die automatische Übernahme eindeutiger Buchungsregeln und die vollständige Übernahmesicht
-und den Budget-Ist-Vergleich mit den folgenden Erweiterungen und UI-Verbesserungen:
+Version 0.21.0 ergänzt die Betragshistorie für Planposten und den
+[Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen). Unter „Planen“ findest du
+außerdem die Liquiditätsvorschau, Sparziele und Jahresszenarien.
+
+Beim ersten Start nach dem Update stellt Finanzplaner den lokalen Speicher
+automatisch auf Version 3 um. Sichere Home Assistant vor dem Update.
 
 - HACS-fähige Custom Integration mit Config Flow
 - native Home-Assistant-Seitenleiste mit schneller Monatsübersicht

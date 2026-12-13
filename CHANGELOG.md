@@ -8,6 +8,27 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.21.0] – 2026-12-13
+
+### Neu
+
+- Planposten können mehrere Beträge mit eigenem Gültigkeitsbeginn haben. „Gültig von erkennen“ schlägt das Datum der ersten Buchung mit passendem Betrag und gleicher Zahlungsrichtung vor. Prüfe den Treffer vor dem Speichern, da die Suche alle Konten einbezieht.
+- Im Plan-Ist-Abgleich kannst du Zahlungen bestätigen, Teilbeträge verrechnen und interne Umbuchungen verknüpfen. Der Kalender zeigt offene und überfällige Zahlungen.
+- Unter „Planen“ findest du Kontostände mit 30-Tage-Liquiditätsvorschau, Sparziele und mehrere Szenarien für die Jahresplanung.
+- Die Energieansicht zeigt die monatlichen Erlöse und Kosten sowie das PV-Jahresergebnis.
+- Zwei neue Home-Assistant-Binary-Sensoren melden fällige Zahlungen und ein überschrittenes Ausgabenbudget. Eine optionale Automationsvorlage liegt im Repository.
+
+### Korrekturen
+
+- Monatsübersicht, Berichte und Sensoren berechnen das Haushalts-Ist aus bestätigten externen Buchungen. Duplikate bleiben in der Prüfliste. Offene Beträge werden pro Monat ohne Verrechnung von Einnahmen und Ausgaben summiert.
+- Die Prognose berücksichtigt nach dem Abgleich nur den offenen Rest einer Zahlung. „Nächste größere Zahlung“ überspringt vergangene Termine.
+- Die Energieauswertung zählt jede Aufteilung nur einmal, auch wenn Bereich, Kategorie und Projekt gleichzeitig passen.
+
+### Hinweise zum Update
+
+- Sichere Home Assistant vor dem Update. Beim ersten Start migriert Finanzplaner den lokalen Speicher automatisch auf Version 3. Bestehende Planbeträge gelten zunächst ohne eigenen Stichtag. Kontoverknüpfungen bleiben erhalten.
+- Bereits bezahlte Planposten bleiben bis zur Bestätigung im Abgleich offen. Für die Liquiditätsvorschau benötigt jedes aktive Konto einen Tagesendstand mit Datum.
+
 ## [0.20.2] – 2026-10-05
 
 - Der Datumssensor „Nächste größere Zahlung“ liefert Home Assistant ein echtes Date-Objekt, auch bei späteren Aktualisierungen; fehlende oder ungültige Datumswerte ergeben einen unbekannten Zustand.
@@ -250,6 +271,7 @@ Erste vorbereitete vertikale Version:
 [0.18.0]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.18.0
 [0.19.0]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.19.0
 [0.20.0]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.20.0
+[0.21.0]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.21.0
 [0.20.2]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.20.2
 [0.20.1]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.20.1
 [0.17.0]: https://github.com/ThePatzen/ha-finanzplaner/releases/tag/v0.17.0
