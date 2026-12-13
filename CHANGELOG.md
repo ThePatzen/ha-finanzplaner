@@ -8,6 +8,23 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.23.0] – 2026-12-13
+
+### Buchungsregeln mit UND und ODER
+
+- Du kannst Bedingungen in einer Regel bis zu acht Ebenen tief verschachteln und dasselbe Feld mehrfach verwenden. So lässt sich zum Beispiel eine Ausgabe auf einem bestimmten Konto zuordnen, wenn entweder der Händlername oder ein Kürzel im Verwendungszweck passt.
+- Auch wenn mehrere Alternativen zutreffen, zählt die Regel für diese Buchung nur einmal.
+
+### Regelkonflikte
+
+- Die Prüfliste zeigt bei gleicher höchster Priorität die passenden Regeln und ihre Priorität. Die Buchung bleibt offen, bis der Konflikt geklärt ist.
+- Die Regelliste nennt die Konfliktpartner und zählt die betroffenen offenen Buchungen auch dann, wenn die Regeln unterschiedliche Felder prüfen. Duplikate und bereits übernommene Buchungen zählen nicht mit.
+
+### Hinweise zum Update
+
+- **Erstelle vor dem Update ein Backup von Home Assistant und starte Home Assistant nach der Installation neu.** Finanzplaner stellt den lokalen Speicher automatisch auf Version 4 um. Bisherige Bedingungen werden je Regel als UND-Gruppe übernommen. Bestehende Aufteilungen und historische Zuordnungen bleiben erhalten.
+- Der JSON-Export für Regeln verwendet Version 2. Dateien der Version 1 kannst du weiterhin importieren.
+
 ## [0.22.0] – 2026-12-13
 
 ### Home Assistant Marketplace

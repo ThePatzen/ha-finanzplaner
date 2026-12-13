@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.22.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.23.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -65,8 +65,9 @@ nicht gespeichert.
 ### Aktualisieren und entfernen
 
 - **Update** – Erstelle zuerst ein Backup. Installiere die neue Version über
-  Marketplace oder HACS und starte Home Assistant neu. Beim Wechsel von einer
-  Version vor 0.21.0 wird der Speicher automatisch auf Version 3 umgestellt.
+  Marketplace oder HACS und starte Home Assistant neu. Beim ersten Start von
+  0.23.0 stellt Finanzplaner den lokalen Speicher automatisch auf Version 4 um.
+  Bestehende [Buchungsregeln](#buchungsregeln) werden als UND-Gruppen übernommen.
 - **Entfernen** – Lösche zuerst den Eintrag unter **Einstellungen → Geräte &
   Dienste → Finanzplaner**. Deinstalliere danach das Paket über Marketplace
   oder HACS und starte Home Assistant neu. Die lokal gespeicherten
