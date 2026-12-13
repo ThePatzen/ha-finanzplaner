@@ -14,6 +14,15 @@ from .const import (
     panel_static_path,
 )
 
+# Keep the finance modules importable without installing Home Assistant.
+try:
+    from homeassistant.helpers import config_validation as cv
+except ModuleNotFoundError as err:
+    if err.name != "homeassistant":
+        raise
+    cv = None
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN) if cv is not None else None
 _STATIC_URL_KEY = f"{DOMAIN}_static_url"
 
 
