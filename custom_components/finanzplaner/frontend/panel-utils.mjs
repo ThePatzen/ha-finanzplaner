@@ -203,18 +203,89 @@ export function acceptSuggestionDraft(booking) {
   return { bookingId: booking.id, allocations: suggestionDraft(booking) };
 }
 
+export const conditionLabels = {
+  account_id: "Konto",
+  counterparty: "Zahlungsempfänger enthält",
+  purpose_contains: "Verwendungszweck enthält",
+  direction: "Richtung",
+  counterparty_account: "Gegenkonto",
+  amount_min: "Mindestbetrag",
+  amount_max: "Höchstbetrag",
+};
+
+export function ruleConditionDraft(rule) {
+  function draft(group) {
+    return {
+      operator: group.operator,
+      items: group.items.map((item) => {
+        if (item.operator) return draft(item);
+        const [field, value] = Object.entries(item)[0];
+        return { field, value: String(value) };
+      }),
+    };
+  }
+  if (rule.conditions) return draft(rule.conditions);
+  // Bookings prefill the editor with the individual fields.
+  const items = Object.keys(conditionLabels)
+    .filter((field) => String(rule[field] ?? "").trim())
+    .map((field) => ({ field, value: String(rule[field]) }));
+  if (!items.length) items.push({ field: "counterparty", value: "" });
+  return { operator: "and", items };
+}
+
+export function ruleConditionErrors(group, accounts, path = "conditions") {
+  const errors = {};
+  if (!group.items.length) errors[path] = "Eine Gruppe benötigt mindestens eine Bedingung.";
+  let minimum = 0;
+  let maximum = Infinity;
+  let maximumKey;
+  group.items.forEach((item, index) => {
+    const key = `${path}-${index}`;
+    if (item.operator) {
+      Object.assign(errors, ruleConditionErrors(item, accounts, key));
+      return;
+    }
+    const value = item.value.trim().replace(/\s+/gu, " ");
+    if (!value) {
+      errors[key] = "Gib einen Wert ein oder entferne die Bedingung.";
+    } else if (item.field === "account_id") {
+      if (!accounts.some((a) => a.id === value && a.active !== false)) errors[key] = "Konto fehlt oder ist archiviert. Bitte ein aktives Konto wählen.";
+    } else if (item.field === "direction") {
+      if (!["income", "expense", "saving"].includes(value)) errors[key] = "Bitte eine Richtung wählen.";
+    } else if (item.field === "amount_min" || item.field === "amount_max") {
+      const amount = Number(value);
+      if (!Number.isFinite(amount) || amount < 0) errors[key] = "Bitte einen Betrag ab 0 eingeben.";
+      else if (item.field === "amount_min") minimum = Math.max(minimum, amount);
+      else if (amount < maximum) {
+        maximum = amount;
+        maximumKey = key;
+      }
+    } else {
+      const limit = item.field === "counterparty_account" ? 80 : 160;
+      if (value.length > limit) errors[key] = `Bitte höchstens ${limit} Zeichen eingeben.`;
+    }
+  });
+  if (group.operator === "and" && minimum > maximum) errors[maximumKey] = "Der Höchstbetrag muss mindestens dem Mindestbetrag entsprechen.";
+  return errors;
+}
+
+function conditionPayload(group) {
+  return {
+    operator: group.operator,
+    items: group.items.map((item) => {
+      if (item.operator) return conditionPayload(item);
+      const value = item.value.trim();
+      return { [item.field]: item.field.startsWith("amount_") ? Number(value) : value };
+    }),
+  };
+}
+
 export function rulePayloadFromForm(form) {
   return {
     label: form.label.trim(),
     active: Boolean(form.active),
     priority: Number(form.priority),
-    account_id: form.account_id || null,
-    counterparty: form.counterparty.trim(),
-    purpose_contains: form.purpose_contains.trim() || null,
-    direction: form.direction || null,
-    counterparty_account: form.counterparty_account?.trim() || null,
-    amount_min: form.amount_min === "" || form.amount_min == null ? null : Number(form.amount_min),
-    amount_max: form.amount_max === "" || form.amount_max == null ? null : Number(form.amount_max),
+    conditions: conditionPayload(form.conditions),
     allocations: form.allocations.map((row) => ({ ...row })),
   };
 }

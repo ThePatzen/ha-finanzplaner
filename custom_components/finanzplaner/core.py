@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
 import re
-from typing import TypedDict
+from typing import Any, TypedDict
 import xml.etree.ElementTree as ET
 
 from .booking_source import source_xml_node
@@ -47,21 +47,14 @@ CATALOG_VALUE_FIELDS = {
     "areas": "area",
     "projects": "project",
 }
-RULE_FIELDS = frozenset(
-    {
-        "label",
-        "active",
-        "priority",
-        "account_id",
-        "counterparty",
-        "counterparty_account",
-        "purpose_contains",
-        "direction",
-        "amount_min",
-        "amount_max",
-        "allocations",
-    }
+MAX_CONDITION_DEPTH = 8
+RULE_CONDITION_FIELDS = (
+    "account_id", "counterparty", "purpose_contains", "direction",
+    "counterparty_account", "amount_min", "amount_max",
 )
+RULE_FIELDS = frozenset({
+    "label", "active", "priority", "conditions", "allocations", *RULE_CONDITION_FIELDS,
+})
 RULE_ALLOCATION_FIELDS = frozenset(
     {"target", "share_percent", "area_id", "category_id", "project_id", "pet_id"}
 )
@@ -841,11 +834,97 @@ def _contains_conditions_overlap(
     return left_filter in right_filter or right_filter in left_filter
 
 
+def rule_conditions(rule: dict[str, Any]) -> dict[str, Any]:
+    """Read the condition tree or convert a legacy rule to a conjunction."""
+    if "conditions" in rule:
+        return rule["conditions"]
+    return {
+        "operator": "and",
+        "items": [
+            {key: rule[key]} for key in RULE_CONDITION_FIELDS
+            if rule.get(key) is not None and str(rule[key]).strip()
+        ],
+    }
+
+
+def flat_rule_conditions(rule: dict[str, Any]) -> dict[str, Any] | None:
+    """Expose the legacy shape only if it represents the complete expression."""
+    group = rule_conditions(rule)
+    if not isinstance(group, dict) or group.get("operator") != "and":
+        return None
+    result = {}
+    for item in group.get("items", []):
+        if not isinstance(item, dict) or len(item) != 1:
+            return None
+        key, value = next(iter(item.items()))
+        if key not in RULE_CONDITION_FIELDS or key in result:
+            return None
+        result[key] = value
+    return result
+
+
+def _normalize_conditions(
+    group: object, accounts: dict[str, dict[str, object]] | None = None, depth: int = 0,
+) -> dict[str, Any]:
+    """Validate all branches, including alternatives that did not match."""
+    if depth >= MAX_CONDITION_DEPTH:
+        raise ValueError("Höchstens acht Gruppenebenen sind möglich.")
+    if not isinstance(group, dict) or set(group) != {"operator", "items"}:
+        raise ValueError("Die Bedingungsgruppe ist ungültig.")
+    operator = group["operator"]
+    if operator not in ("and", "or"):
+        raise ValueError("Wähle UND oder ODER für die Bedingungsgruppe.")
+    if not isinstance(group["items"], list) or not group["items"]:
+        raise ValueError("Jede Gruppe benötigt mindestens eine Bedingung.")
+    items = []
+    minimum, maximum = 0, float("inf")
+    for item in group["items"]:
+        if not isinstance(item, dict):
+            raise ValueError("Die Bedingung muss ein Objekt sein.")
+        if "operator" in item:
+            items.append(_normalize_conditions(item, accounts, depth + 1))
+            continue
+        if len(item) != 1 or next(iter(item)) not in RULE_CONDITION_FIELDS:
+            raise ValueError("Die Bedingung muss genau ein bekanntes Feld enthalten.")
+        field, value = next(iter(item.items()))
+        if field in ("amount_min", "amount_max"):
+            value = _rule_amount(value, "Der Betrag")
+            if value is None:
+                raise ValueError("Der Betrag fehlt.")
+            if field == "amount_min":
+                minimum = max(minimum, value)
+            else:
+                maximum = min(maximum, value)
+        elif field == "direction":
+            if not isinstance(value, str) or value not in PLAN_DIRECTIONS:
+                raise ValueError("Die Regelrichtung ist ungültig.")
+        elif field == "account_id":
+            value = _normalized_rule_text(value, "Die Konto-ID", required=True)
+            if accounts is not None:
+                _active_reference(value, accounts, "Die Konto-ID")
+        elif field == "counterparty_account":
+            if not isinstance(value, str) or not normalize_account_reference(value):
+                raise ValueError("Das Gegenkonto fehlt.")
+            value = normalize_account_reference(value)
+            if value.startswith("…"):
+                raise ValueError("Bitte das Gegenkonto vollständig angeben.")
+        else:
+            label = "Der Zahlungsempfänger" if field == "counterparty" else "Der Verwendungszweckfilter"
+            value = _normalized_rule_text(value, label, required=True, max_length=160)
+        items.append({field: value})
+    if operator == "and" and minimum > maximum:
+        raise ValueError("Der Mindestbetrag darf den Höchstbetrag nicht überschreiten.")
+    return {"operator": operator, "items": items}
+
+
 def rule_definition_key(rule: dict[str, object]) -> str:
     """Return a stable key for one portable rule definition."""
 
     return json.dumps(
-        {field: rule.get(field) for field in sorted(RULE_FIELDS)},
+        {
+            **{field: rule.get(field) for field in RULE_FIELDS if field not in RULE_CONDITION_FIELDS},
+            "conditions": rule_conditions(rule),
+        },
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -922,10 +1001,52 @@ def _rule_conditions_overlap(left: dict[str, object], right: dict[str, object]) 
     return True
 
 
+def _merge_branch(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep the stricter filter when an AND branch repeats a field."""
+    merged = {**left, **right}
+    for key in left.keys() & right.keys():
+        a, b = left[key], right[key]
+        if key == "amount_min":
+            merged[key] = max(a, b)
+        elif key == "amount_max":
+            merged[key] = min(a, b)
+        elif key in ("counterparty", "purpose_contains"):
+            if not _contains_conditions_overlap(left, right, key, key):
+                return None
+            merged[key] = max(a, b, key=len)
+        elif a != b:
+            return None
+    return merged
+
+
+def _conflict_branches(group: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand small expressions for the advisory check only.
+
+    Actual booking conflicts always use the complete tree. Avoid exponential
+    expansion in the rule overview for many independent sets of alternatives.
+    """
+    alternatives = group["operator"] == "or"
+    branches = [] if alternatives else [{}]
+    for item in group["items"]:
+        options = _conflict_branches(item) if "operator" in item else [item]
+        if alternatives:
+            branches.extend(options)
+        else:
+            if len(branches) * len(options) > 64:
+                return []
+            branches = [
+                merged for left in branches for right in options
+                if (merged := _merge_branch(left, right)) is not None
+            ]
+        if len(branches) > 64:
+            return []
+    return branches
+
+
 def rule_conflict_index(rules: list[dict[str, object]]) -> dict[str, list[str]]:
     """Indiziere aktive Regeln gleicher Priorität mit möglichen Überschneidungen."""
 
-    candidates: list[tuple[str, int, dict[str, object]]] = []
+    candidates = []
     for rule in rules:
         if not isinstance(rule, dict) or rule.get("active") is not True:
             continue
@@ -934,14 +1055,17 @@ def rule_conflict_index(rules: list[dict[str, object]]) -> dict[str, list[str]]:
             continue
         try:
             priority = _rule_priority(rule.get("priority", 100))
+            branches = _conflict_branches(_normalize_conditions(rule_conditions(rule)))
         except ValueError:
             continue
-        candidates.append((rule_id, priority, rule))
+        candidates.append((rule_id, priority, branches))
 
     conflicts: dict[str, set[str]] = {}
     for index, (left_id, left_priority, left) in enumerate(candidates):
         for right_id, right_priority, right in candidates[index + 1:]:
-            if left_priority != right_priority or not _rule_conditions_overlap(left, right):
+            if left_priority != right_priority or not any(
+                _rule_conditions_overlap(a, b) for a in left for b in right
+            ):
                 continue
             conflicts.setdefault(left_id, set()).add(right_id)
             conflicts.setdefault(right_id, set()).add(left_id)
@@ -1014,41 +1138,10 @@ def validate_rule_payload(
         normalized["active"] = active
     if not partial or "priority" in payload:
         normalized["priority"] = _rule_priority(payload.get("priority", 100))
-    if not partial or "account_id" in payload:
-        account_id = _normalized_rule_text(
-            payload.get("account_id"), "Die Konto-ID", required=False
-        )
-        if account_id is not None:
-            _active_reference(account_id, accounts, "Die Konto-ID")
-        normalized["account_id"] = account_id
-    if not partial or "counterparty" in payload:
-        normalized["counterparty"] = _normalized_rule_text(
-            payload.get("counterparty"), "Der Zahlungsempfänger", required=False, max_length=160
-        )
-    if not partial or "counterparty_account" in payload:
-        reference = payload.get("counterparty_account")
-        if reference is not None and not isinstance(reference, str):
-            raise ValueError("Das Gegenkonto muss als Text angegeben werden.")
-        normalized["counterparty_account"] = (
-            normalize_account_reference(reference) if reference else None
-        )
-    if not partial or "direction" in payload:
-        direction = payload.get("direction")
-        if direction is not None and direction not in PLAN_DIRECTIONS:
-            raise ValueError("Die Regelrichtung ist ungültig.")
-        normalized["direction"] = direction
-    if not partial or "amount_min" in payload:
-        normalized["amount_min"] = _rule_amount(payload.get("amount_min"), "Der Mindestbetrag")
-    if not partial or "amount_max" in payload:
-        normalized["amount_max"] = _rule_amount(payload.get("amount_max"), "Der Höchstbetrag")
-    if normalized.get("amount_min") is not None and normalized.get("amount_max") is not None and normalized["amount_min"] > normalized["amount_max"]:
-        raise ValueError("Der Mindestbetrag darf den Höchstbetrag nicht überschreiten.")
-    if not partial or "purpose_contains" in payload:
-        normalized["purpose_contains"] = _normalized_rule_text(
-            payload.get("purpose_contains"), "Der Verwendungszweckfilter", required=False, max_length=160
-        )
-    if not partial and all(normalized.get(field) is None for field in ("account_id", "counterparty", "counterparty_account", "purpose_contains", "direction", "amount_min", "amount_max")):
-        raise ValueError("Eine Regel benötigt mindestens eine Bedingung.")
+    if "conditions" in payload and any(payload.get(key) is not None for key in RULE_CONDITION_FIELDS):
+        raise ValueError("Gruppen und einzelne Regelfelder dürfen nicht gemischt werden.")
+    if not partial or "conditions" in payload or any(key in payload for key in RULE_CONDITION_FIELDS):
+        normalized["conditions"] = _normalize_conditions(rule_conditions(payload), accounts)
     if not partial or "allocations" in payload:
         allocations = payload.get("allocations")
         if not isinstance(allocations, list) or not allocations:
@@ -1104,45 +1197,57 @@ def validate_rule_payload(
     return normalized
 
 
-def _rule_matches_booking(rule: dict[str, object], booking: dict[str, object]) -> bool:
-    account_id = rule.get("account_id")
-    if account_id not in (None, "") and account_id != booking.get("account_id"):
-        return False
-    counterparty = _normalized_match_text(
-        booking.get("counterparty"), "Der Zahlungsempfänger", required=False
-    )
-    rule_counterparty = rule.get("counterparty")
-    if rule_counterparty not in (None, ""):
-        if (
-            counterparty is None
-            or not isinstance(rule_counterparty, str)
-            or rule_counterparty.casefold() not in counterparty.casefold()
-        ):
-            return False
-    counterparty_account = rule.get("counterparty_account")
-    if counterparty_account not in (None, "") and counterparty_account != normalize_account_reference(booking.get("counterparty_account", "")):
-        return False
-    direction = rule.get("direction")
-    if direction is not None:
-        booking_direction = booking.get("direction")
-        if booking_direction is None:
-            booking_direction = "income" if _money(booking.get("amount", 0)) >= 0 else "expense"
-        if direction != booking_direction:
-            return False
-    amount = abs(_money(booking.get("amount", 0)))
-    if rule.get("amount_min") is not None and amount < Decimal(str(rule["amount_min"])):
-        return False
-    if rule.get("amount_max") is not None and amount > Decimal(str(rule["amount_max"])):
-        return False
-    purpose_contains = rule.get("purpose_contains")
-    if purpose_contains in (None, ""):
-        return True
-    purpose = _normalized_match_text(
-        booking.get("purpose"), "Der Verwendungszweck", required=False
-    )
-    return isinstance(purpose_contains, str) and purpose is not None and (
-        purpose_contains.casefold() in purpose.casefold()
-    )
+def _matching_conditions(
+    group: dict[str, Any], booking: dict[str, Any],
+) -> list[tuple[str, Any]]:
+    """Collect matching leaves, using the first matching branch of each OR group."""
+    matched = []
+    for item in group["items"]:
+        if "operator" in item:
+            hits = _matching_conditions(item, booking)
+        else:
+            field, value = next(iter(item.items()))
+            actual = booking.get(field)
+            if field in ("counterparty", "purpose_contains"):
+                matches = value.casefold() in (actual or "").casefold()
+            elif field == "amount_min":
+                matches = booking["amount"] >= Decimal(str(value))
+            elif field == "amount_max":
+                matches = booking["amount"] <= Decimal(str(value))
+            else:
+                matches = actual == value
+            hits = [(field, value)] if matches else []
+        if group["operator"] == "or":
+            if hits:
+                return hits
+        elif not hits:
+            return []
+        else:
+            matched.extend(hits)
+    return matched
+
+
+def _rule_match_reason(hits: list[tuple[str, Any]], accounts: dict[str, Any]) -> str:
+    reasons = []
+    for field, value in hits:
+        if field == "account_id":
+            reasons.append(f"Konto „{accounts[value].get('label') or value}“.")
+        elif field == "counterparty":
+            reasons.append(f"Zahlungsempfänger enthält „{value}“.")
+        elif field == "purpose_contains":
+            reasons.append(f"Verwendungszweck enthält „{value}“.")
+        elif field == "counterparty_account":
+            reasons.append("Gegenkonto stimmt überein.")
+        elif field == "direction":
+            direction = {"income": "Einnahme", "expense": "Ausgabe", "saving": "Rücklage"}[value]
+            reasons.append(f"Richtung „{direction}“ stimmt überein.")
+        elif field == "amount_min":
+            reasons.append(f"Betrag mindestens {value:.2f} €.")
+        elif field == "amount_max":
+            reasons.append(f"Betrag höchstens {value:.2f} €.")
+    if not any(field == "account_id" for field, _ in hits):
+        reasons.insert(0, "Alle Konten (keine Kontobedingung).")
+    return " ".join(reasons)
 
 
 def _materialize_rule_allocations(
@@ -1205,20 +1310,23 @@ def rule_suggestion(
     if not isinstance(booking, dict) or not isinstance(rules, list):
         return _unresolved_rule_suggestion("Die Buchungs- oder Regeldaten sind ungültig.")
     try:
-        if abs(_money(booking.get("amount", 0))) <= 0:
+        amount = _money(booking.get("amount", 0))
+        if abs(amount) <= 0:
             return _unresolved_rule_suggestion("Der Buchungsbetrag muss positiv sein.")
     except (InvalidOperation, ValueError, TypeError):
         return _unresolved_rule_suggestion("Der Buchungsbetrag ist ungültig.")
     try:
         normalized_booking = {
-            **booking,
+            "amount": abs(amount),
+            "direction": booking.get("direction") or ("income" if amount >= 0 else "expense"),
+            "counterparty_account": normalize_account_reference(booking.get("counterparty_account", "")),
             "account_id": _normalized_match_text(
                 booking.get("account_id"), "Die Konto-ID", required=False
             ),
             "counterparty": _normalized_match_text(
                 booking.get("counterparty"), "Der Zahlungsempfänger", required=False
             ),
-            "purpose": _normalized_match_text(
+            "purpose_contains": _normalized_match_text(
                 booking.get("purpose"), "Der Verwendungszweck", required=False
             ),
         }
@@ -1226,59 +1334,44 @@ def rule_suggestion(
         return _unresolved_rule_suggestion(
             "Die Matching-Felder der Buchung sind ungültig."
         )
-    matches: list[tuple[dict[str, object], dict[str, object]]] = []
+    matches = []
     for rule in rules:
         if not isinstance(rule, dict) or rule.get("active") is not True:
             continue
         try:
-            # Establish matches and priority before validating allocation references.
-            # A broken winning rule must stay visible instead of enabling fallback.
-            normalized = {
-                "priority": _rule_priority(rule.get("priority", 100)),
-                "account_id": _normalized_match_text(
-                    rule.get("account_id"), "Die Konto-ID", required=False
-                ),
-                "counterparty": _normalized_match_text(
-                    rule.get("counterparty"), "Der Zahlungsempfänger", required=False
-                ),
-                "counterparty_account": normalize_account_reference(rule.get("counterparty_account", "")) or None,
-                "direction": rule.get("direction"),
-                "amount_min": _rule_amount(rule.get("amount_min"), "Der Mindestbetrag"),
-                "amount_max": _rule_amount(rule.get("amount_max"), "Der Höchstbetrag"),
-                "purpose_contains": _normalized_match_text(
-                    rule.get("purpose_contains"), "Der Verwendungszweckfilter", required=False
-                ),
-            }
+            # Resolve priority before validating references so broken winners stay visible.
+            priority = _rule_priority(rule.get("priority", 100))
+            conditions = _normalize_conditions(rule_conditions(rule))
         except ValueError:
             continue
-        if _rule_matches_booking(normalized, normalized_booking):
-            matches.append((rule, normalized))
+        hits = _matching_conditions(conditions, normalized_booking)
+        if hits:
+            matches.append((priority, rule, hits))
     if not matches:
         return _unresolved_rule_suggestion("Keine aktive Regel passt zu dieser Buchung.")
-    matches.sort(key=lambda match: (-int(match[1]["priority"]), str(match[0].get("id", ""))))
-    highest_priority = matches[0][1]["priority"]
-    highest_matches = [match for match in matches if match[1]["priority"] == highest_priority]
+    matches.sort(key=lambda match: (-match[0], str(match[1].get("id", ""))))
+    highest_matches = [match for match in matches if match[0] == matches[0][0]]
     validated_matches = []
     errors = []
-    for rule, _ in highest_matches:
+    for _, rule, hits in highest_matches:
         try:
             normalized = validate_rule_payload(
-                {field: rule.get(field) for field in RULE_FIELDS},
+                {field: rule[field] for field in RULE_FIELDS if field in rule},
                 valid_targets=valid_targets, accounts=accounts, catalogs=catalogs, pets=pets,
             )
         except ValueError as exc:
             errors.append(f"Regel „{rule.get('label') or rule.get('id', '')}“: {exc}")
         else:
-            validated_matches.append((rule, normalized))
+            validated_matches.append((rule, normalized, hits))
     if errors:
         return _unresolved_rule_suggestion(" ".join(errors))
     if len(highest_matches) > 1:
         return {
             "status": "conflict",
             "suggestion": None,
-            "conflicts": [str(match[0].get("id", "")) for match in highest_matches],
+            "conflicts": [str(rule.get("id", "")) for _, rule, _ in highest_matches],
         }
-    rule, normalized = validated_matches[0]
+    rule, normalized, hits = validated_matches[0]
     allocations = _materialize_rule_allocations(
         booking.get("amount"), normalized["allocations"]
     )
@@ -1286,22 +1379,7 @@ def rule_suggestion(
         return _unresolved_rule_suggestion(
             "Die Regelaufteilung kann für diesen Buchungsbetrag nicht positiv in Cent materialisiert werden."
         )
-    account_id = normalized["account_id"]
-    account_condition = (
-        f"Konto „{accounts[account_id].get('label') or account_id}“"
-        if account_id is not None else "Alle Konten (keine Kontobedingung)"
-    )
-    reason = f"{account_condition}."
-    if normalized["counterparty"]:
-        reason += f" Zahlungsempfänger enthält „{normalized['counterparty']}“."
-    if normalized["counterparty_account"]:
-        reason += f" Gegenkonto „{normalized['counterparty_account']}“ stimmt überein."
-    if normalized["direction"]:
-        reason += f" Richtung „{normalized['direction']}“ stimmt überein."
-    if normalized["amount_min"] is not None or normalized["amount_max"] is not None:
-        reason += " Betrag liegt im definierten Bereich."
-    if normalized["purpose_contains"]:
-        reason += f" Verwendungszweck enthält „{normalized['purpose_contains']}“."
+    reason = _rule_match_reason(hits, accounts)
     return {
         "status": "suggested",
         "suggestion": {

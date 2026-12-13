@@ -21,7 +21,11 @@ from .core import (
     CATALOG_KINDS,
     CATALOG_VALUE_FIELDS,
     ParsedBooking,
+    MAX_CONDITION_DEPTH,
+    RULE_CONDITION_FIELDS,
     RULE_FIELDS,
+    flat_rule_conditions,
+    rule_conditions,
     booking_fingerprint,
     camt_account_references_from_source,
     catalog_id_for_label,
@@ -526,19 +530,16 @@ def rule_payload(
             "label",
             "active",
             "priority",
-            "account_id",
-            "counterparty",
-            "counterparty_account",
-            "direction",
-            "amount_min",
-            "amount_max",
-            "purpose_contains",
             "allocations",
             "created_at",
             "updated_at",
         )
         if field in rule
     }
+    payload["conditions"] = rule_conditions(rule)
+    flat = flat_rule_conditions(rule)
+    if flat is not None:
+        payload.update({key: flat.get(key) for key in RULE_CONDITION_FIELDS})
     payload["account"] = account_payload(account) if account is not None else None
     payload["conflict_rule_ids"] = list(conflict_rule_ids or [])
     return _response_payload(payload)  # type: ignore[return-value]
@@ -747,29 +748,59 @@ def _validated_rule(
     )
 
 
-def _rule_draft(rule: dict[str, object]) -> dict[str, object]:
-    return {field: rule.get(field) for field in RULE_FIELDS}
+def _rule_export_payload(rule: dict[str, Any]) -> dict[str, Any]:
+    """Portable definition without the rule ID or display fields."""
+    return {
+        "label": rule.get("label"),
+        "active": rule.get("active"),
+        "priority": rule.get("priority"),
+        "conditions": rule_conditions(rule),
+        "allocations": rule.get("allocations"),
+    }
 
 
-_RULE_EXPORT_FIELDS = (
-    "label",
-    "active",
-    "priority",
-    "account_id",
-    "counterparty",
-    "counterparty_account",
-    "purpose_contains",
-    "direction",
-    "amount_min",
-    "amount_max",
-    "allocations",
-)
+def _rule_account_id(rule: dict[str, Any]) -> str | None:
+    group = rule_conditions(rule)
+    if isinstance(group, dict) and group.get("operator") == "and":
+        for item in group.get("items", []):
+            if isinstance(item, dict) and isinstance(item.get("account_id"), str):
+                return item["account_id"]
+    return None
 
 
-def _rule_export_payload(rule: dict[str, object]) -> dict[str, object]:
-    """Return only portable, editable rule data for an explicit export."""
+def _counterparty_filters(node: Any, depth: int = 0):
+    if not isinstance(node, dict) or depth > MAX_CONDITION_DEPTH:
+        return
+    if isinstance(node.get("counterparty_account"), str):
+        yield node
+    if isinstance(node.get("items"), list):
+        for child in node["items"]:
+            yield from _counterparty_filters(child, depth + 1)
 
-    return {field: rule.get(field) for field in _RULE_EXPORT_FIELDS}
+
+def _edited_rule(rule: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    """Merge a partial edit without treating masked references as new accounts."""
+    draft = _rule_export_payload(rule)
+    if "conditions" not in update and set(update).intersection(RULE_CONDITION_FIELDS):
+        flat = flat_rule_conditions(rule)
+        if flat is None:
+            raise ValueError("Bitte die vollständige Bedingungsgruppe bearbeiten.")
+        draft.pop("conditions")
+        draft.update(flat)
+    draft.update(update)
+    if "conditions" not in update and "counterparty_account" not in update:
+        return draft
+    saved = {
+        leaf["counterparty_account"] for leaf in _counterparty_filters(rule_conditions(rule))
+    }
+    for leaf in _counterparty_filters(draft.get("conditions", draft)):
+        value = leaf["counterparty_account"].strip()
+        if value.startswith("…"):
+            matches = [ref for ref in saved if _redact_account_value(ref) == value]
+            if len(matches) != 1:
+                raise ValueError("Gegenkonto nicht eindeutig. Bitte erneut eingeben.")
+            leaf["counterparty_account"] = matches[0]
+    return draft
 
 
 def _rule_list(coordinator: FinanzplanerCoordinator) -> list[dict[str, object]]:
@@ -2082,7 +2113,7 @@ class RulesView(HomeAssistantView):
             if not isinstance(rule, dict):
                 continue
             rule_id = str(rule.get("id"))
-            account_id = rule.get("account_id")
+            account_id = _rule_account_id(rule)
             account = accounts.get(account_id) if isinstance(account_id, str) else None
             payload = rule_payload(rule, account, sorted(partners.get(rule_id, ())))
             payload["open_conflict_count"] = counts.get(rule_id, 0)
@@ -2113,7 +2144,7 @@ class RulesView(HomeAssistantView):
         _append_rule(coordinator, rule)
         await coordinator.store.async_save()
         await coordinator.async_refresh_data()
-        account_id = rule.get("account_id")
+        account_id = _rule_account_id(rule)
         account = (
             _rule_accounts(coordinator).get(account_id)
             if isinstance(account_id, str)
@@ -2188,7 +2219,7 @@ class RuleExportView(HomeAssistantView):
             raise web.HTTPNotFound(text=f"Regel nicht gefunden: {missing[0]}.")
         return self.json({
             "format": "finanzplaner-rules",
-            "version": 1,
+            "version": 2,
             "rules": [_rule_export_payload(rules_by_id[rule_id]) for rule_id in rule_ids],
         })
 
@@ -2208,7 +2239,7 @@ class RuleImportView(HomeAssistantView):
             payload = await request.json()
         except (TypeError, ValueError) as exc:
             raise web.HTTPBadRequest(text="Der Import ist kein gültiges JSON.") from exc
-        if not isinstance(payload, dict) or payload.get("version") != 1:
+        if not isinstance(payload, dict) or payload.get("version") not in (1, 2):
             raise web.HTTPBadRequest(text="Die Regeldatei hat kein unterstütztes Format.")
         imported_rules = payload.get("rules")
         if not isinstance(imported_rules, list) or not imported_rules:
@@ -2293,25 +2324,21 @@ class RuleView(HomeAssistantView):
         if not isinstance(payload, dict):
             raise web.HTTPBadRequest(text="Die Regeldaten müssen ein Objekt sein.")
         try:
-            update = _validated_rule(
-                payload,
-                coordinator,
-                request.app["hass"],
-                partial=True,
-            )
             values = _validated_rule(
-                {**_rule_draft(rule), **update},
+                _edited_rule(rule, payload),
                 coordinator,
                 request.app["hass"],
             )
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
+        for key in RULE_CONDITION_FIELDS:
+            rule.pop(key, None)
         rule.update(values)
         rule["updated_at"] = datetime.now(timezone.utc).isoformat()
         await coordinator.store.async_save()
         await coordinator.async_refresh_data()
-        account_id = rule.get("account_id")
+        account_id = _rule_account_id(rule)
         account = (
             _rule_accounts(coordinator).get(account_id)
             if isinstance(account_id, str)
@@ -2367,7 +2394,7 @@ class RuleFromBookingView(HomeAssistantView):
         except (TypeError, ValueError) as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
-        account_id = values.get("account_id")
+        account_id = _rule_account_id(values)
         account = (
             _rule_accounts(coordinator).get(account_id)
             if isinstance(account_id, str)

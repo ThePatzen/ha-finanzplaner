@@ -1,7 +1,7 @@
 """Constants for the Finanzplaner Home Assistant integration."""
 
 DOMAIN = "finanzplaner"
-STORAGE_VERSION = 3
+STORAGE_VERSION = 4
 STORAGE_KEY = f"{DOMAIN}.data"
 PANEL_URL = DOMAIN
 PLATFORMS = ["sensor", "binary_sensor"]

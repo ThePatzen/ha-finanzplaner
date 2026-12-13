@@ -1,4 +1,4 @@
-import { acceptSuggestionDraft, accountActiveStatus, accountOwnerStatus, addAllocationDraftRow, allocationErrorMessage, allocationRemaining, allocationSubmitState, bookingDetailRawJson, bookingDetailsRequestUrl, bookingGroups, bookingHistoryRequestUrl, bookingSelectionState, breakdownRequestUrl, comparisonDimensionLabel, comparisonEntries, conflictRuleIds, equalAllocationDraft, fetchWithHomeAssistantAuth, formatEuro, homeAssistantPath, overviewRequestUrl, planItemFrequencyLabel, planItemStatus, readApiResponse, readPaginationPageSize, removeAllocationDraftRow, repairTargetsPayload, reportRequestUrl, resolvedBookingSourceLabel, ruleConflictIds, ruleImportMessage, rulePayloadFromForm, ruleSelectionState, ruleStatusLabel, selectedSuggestionSummary, trendSummary, updateAllocationDraftRow, writePaginationPageSize } from "./panel-utils.mjs";
+import { acceptSuggestionDraft, accountActiveStatus, accountOwnerStatus, addAllocationDraftRow, allocationErrorMessage, allocationRemaining, allocationSubmitState, bookingDetailRawJson, bookingDetailsRequestUrl, bookingGroups, bookingHistoryRequestUrl, bookingSelectionState, breakdownRequestUrl, comparisonDimensionLabel, comparisonEntries, conflictRuleIds, equalAllocationDraft, fetchWithHomeAssistantAuth, formatEuro, homeAssistantPath, overviewRequestUrl, planItemFrequencyLabel, planItemStatus, readApiResponse, readPaginationPageSize, removeAllocationDraftRow, repairTargetsPayload, reportRequestUrl, resolvedBookingSourceLabel, conditionLabels, ruleConditionDraft, ruleConditionErrors, ruleConflictIds, ruleImportMessage, rulePayloadFromForm, ruleSelectionState, ruleStatusLabel, selectedSuggestionSummary, trendSummary, updateAllocationDraftRow, writePaginationPageSize } from "./panel-utils.mjs";
 
 import { amountHistory, escapeHtml, formatDate, planningContent, planningStyles, transferOptions } from "./planning-ui.mjs";
 
@@ -726,6 +726,22 @@ const styles = `
   .rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.85rem; }
   .rule-field { display: grid; align-content: start; gap: 0.35rem; min-inline-size: 0; font-size: 0.85rem; }
   .rule-field label { font-weight: 700; }
+  .condition-group { display: grid; gap: 0.8rem; min-inline-size: 0; }
+  .condition-group .condition-group { margin: 0; padding: 0.8rem; border: 1px solid var(--fp-control-border); border-radius: 0.6rem; }
+  .condition-group .condition-group legend { padding-inline: 0.35rem; }
+  .condition-row, .condition-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 0.75rem; align-items: start; }
+  .condition-header { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .condition-row > button { margin-block-start: 1.45rem; }
+  .condition-group .rule-actions { justify-content: flex-start; }
+  .condition-group :is(button, select, input) { min-block-size: 2.75rem; min-inline-size: 0; }
+  .condition-group .rule-field :is(select, input) { min-inline-size: 0; }
+  .condition-summary { white-space: normal; overflow-wrap: anywhere; min-inline-size: 14rem; max-inline-size: 35rem; }
+  @media (max-width: 760px) {
+    .condition-row, .condition-header { grid-template-columns: minmax(0, 1fr); gap: 0.45rem; }
+    .condition-row > button { margin-block-start: 0; }
+    .condition-group .condition-group { padding: 0.45rem; }
+    .condition-group button { white-space: normal; overflow-wrap: anywhere; }
+  }
   .rule-field input, .rule-field select { inline-size: 100%; padding: 0.5rem 0.6rem; border: 1px solid var(--fp-control-border); border-radius: 0.45rem; color: var(--fp-ink); background: var(--fp-paper-strong); font-size: 1rem; }
   .rule-field [aria-invalid="true"] { border-color: var(--fp-coral); background: var(--fp-coral-soft); }
   .rule-field small, .rule-help { color: var(--fp-muted); line-height: 1.5; }
@@ -1930,11 +1946,8 @@ class FinanzplanerPanel extends HTMLElement {
   _ruleDraftFromRule(rule = {}) {
     return {
       label: rule.label || "", active: rule.active !== false,
-      priority: String(rule.priority ?? 100), account_id: rule.account_id || "",
-      counterparty: rule.counterparty || "", purpose_contains: rule.purpose_contains || "",
-      direction: rule.direction || "", counterparty_account: rule.counterparty_account || "",
-      amount_min: rule.amount_min == null ? "" : String(rule.amount_min),
-      amount_max: rule.amount_max == null ? "" : String(rule.amount_max),
+      priority: String(rule.priority ?? 100),
+      conditions: ruleConditionDraft(rule),
       allocations: (rule.allocations || [{ target: "household", share_percent: 100 }]).map((row) => ({
         target: row.target || "", share_percent: String(row.share_percent ?? ""),
         area_id: row.area_id || "", category_id: row.category_id || "",
@@ -1990,29 +2003,12 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _ruleValidationErrors(draft) {
-    const errors = {};
-    for (const [key, label, maxLength] of [["label", "Regelname", 120], ["purpose_contains", "Verwendungszweckfilter", 160]]) {
-      const text = String(draft[key] || "").trim().replace(/\s+/gu, " ");
-      if (key === "label" && !text) errors[key] = `${label} fehlt.`;
-      else if (text.length > maxLength) errors[key] = `Bitte höchstens ${maxLength} Zeichen eingeben.`;
-    }
-    const counterparty = String(draft.counterparty || "").trim().replace(/\s+/gu, " ");
-    if (counterparty.length > 160) errors.counterparty = "Bitte höchstens 160 Zeichen eingeben.";
-    const account = String(draft.account_id || "").trim();
-    const purpose = String(draft.purpose_contains || "").trim().replace(/\s+/gu, " ");
-    const direction = String(draft.direction || "");
-    const counterpartyAccount = String(draft.counterparty_account || "").trim();
-    const amountMin = draft.amount_min === "" ? null : Number(draft.amount_min);
-    const amountMax = draft.amount_max === "" ? null : Number(draft.amount_max);
-    if (!account && !counterparty && !purpose && !counterpartyAccount && !direction && amountMin == null && amountMax == null) errors.conditions = "Eine Regel benötigt mindestens eine Bedingung.";
-    if (direction && !["income", "expense"].includes(direction)) errors.direction = "Bitte Einnahme oder Ausgabe wählen.";
-    if (counterpartyAccount.length > 80) errors.counterparty_account = "Bitte höchstens 80 Zeichen eingeben.";
-    if (amountMin != null && (!Number.isFinite(amountMin) || amountMin < 0)) errors.amount_min = "Bitte einen positiven Mindestbetrag eingeben.";
-    if (amountMax != null && (!Number.isFinite(amountMax) || amountMax < 0)) errors.amount_max = "Bitte einen positiven Höchstbetrag eingeben.";
-    if (amountMin != null && amountMax != null && amountMin > amountMax) errors.amount_max = "Der Höchstbetrag muss mindestens dem Mindestbetrag entsprechen.";
+    const errors = ruleConditionErrors(draft.conditions, this._accounts);
+    const label = draft.label.trim().replace(/\s+/gu, " ");
+    if (!label) errors.label = "Regelname fehlt.";
+    else if (label.length > 120) errors.label = "Bitte höchstens 120 Zeichen eingeben.";
     const priority = Number(draft.priority);
     if (String(draft.priority).trim() === "" || !Number.isSafeInteger(priority) || priority < 0 || priority > 1000) errors.priority = "Bitte eine ganze Zahl von 0 bis 1000 eingeben.";
-    if (draft.account_id && !this._accounts.some((account) => account.id === draft.account_id && account.active !== false)) errors.account_id = "Konto fehlt oder ist archiviert. Bitte ein aktives Konto oder alle Konten wählen.";
     const targets = new Set(["household", ...this._persons.map((person) => person.entity_id)]);
     const seen = new Set();
     let total = 0;
@@ -2057,8 +2053,9 @@ class FinanzplanerPanel extends HTMLElement {
     if (summary) summary.textContent = `Anteilssumme: ${Number.isFinite(total) ? new Intl.NumberFormat("de-DE", { maximumFractionDigits: 6 }).format(total) : "—"} % von 100 %`;
     const allocationError = form.querySelector("#rule-allocations-error");
     if (allocationError) allocationError.textContent = (this._ruleSubmitAttempted || this._ruleTouched.size) && errors.allocations ? `Fehler: ${errors.allocations}` : "";
-    const conditionsError = form.querySelector("[data-rule-conditions-error]");
-    if (conditionsError) conditionsError.textContent = (this._ruleSubmitAttempted || this._ruleTouched.size) && errors.conditions ? `Fehler: ${errors.conditions}` : "";
+    for (const node of form.querySelectorAll("[data-group-error]")) {
+      node.textContent = errors[node.dataset.groupError] || "";
+    }
     const submit = form.querySelector("[type='submit']");
     if (submit) submit.disabled = this._ruleSubmitting || !this._ruleHasChanges();
     const state = form.querySelector("[data-rule-save-state]");
@@ -2072,7 +2069,8 @@ class FinanzplanerPanel extends HTMLElement {
     if (!field) return;
     const index = input.dataset.ruleIndex;
     const key = index === undefined ? field : `${index}-${field}`;
-    if (index === undefined) this._ruleDraft[field] = field === "active" ? input.value === "true" : input.value;
+    if (field.startsWith("conditions-")) this._conditionAt(field).value = input.value;
+    else if (index === undefined) this._ruleDraft[field] = field === "active" ? input.value === "true" : input.value;
     else this._ruleDraft.allocations[Number(index)][field] = input.value;
     if (event.type !== "input" || this._ruleSubmitAttempted) this._ruleTouched.add(key);
     if (event.type !== "focusout") {
@@ -2080,6 +2078,47 @@ class FinanzplanerPanel extends HTMLElement {
       this._syncFeedbackPresenter();
     }
     this._syncRuleFormState();
+  }
+
+  _conditionAt(path) {
+    return path.split("-").slice(1).reduce((group, index) => group.items[Number(index)], this._ruleDraft.conditions);
+  }
+
+  _changeRuleCondition(action, path, value) {
+    if (this._ruleSubmitting || !this._ruleDraft) return;
+    const item = this._conditionAt(path);
+    let focus;
+    if (action === "operator") {
+      item.operator = value;
+      this._ruleMessage = "";
+      this._syncRuleFormState();
+      this._syncFeedbackPresenter();
+      return;
+    }
+    if (action === "field") {
+      item.field = value;
+      item.value = "";
+      focus = `#rule-${path}`;
+    } else if (action === "remove") {
+      const parent = path.slice(0, path.lastIndexOf("-"));
+      const index = Number(path.split("-").at(-1));
+      this._conditionAt(parent).items.splice(index, 1);
+      focus = `#add-${parent}`;
+    } else {
+      const leaf = { field: "counterparty", value: "" };
+      const childPath = `${path}-${item.items.length}`;
+      if (action === "group") {
+        item.items.push({ operator: item.operator === "and" ? "or" : "and", items: [leaf] });
+        focus = `#operator-${childPath}`;
+      } else {
+        item.items.push(leaf);
+        focus = `#field-${childPath}`;
+      }
+    }
+    this._ruleMessage = "";
+    this._ruleTouched = new Set([...this._ruleTouched].filter((key) => !key.startsWith("conditions-")));
+    this._render();
+    this.shadowRoot.querySelector(focus)?.focus();
   }
 
   _changeRuleAllocation(index = null) {
@@ -2112,7 +2151,8 @@ class FinanzplanerPanel extends HTMLElement {
     if (Object.keys(errors).length || invalidInput) {
       this._ruleMessage = "Fehlerhaft: Bitte prüfe die markierten Felder und die Anteilssumme.";
       this._syncFeedbackPresenter();
-      (invalidInput || (errors.conditions ? form.querySelector('[data-rule-field="counterparty"]') : null) || form.querySelector("[data-rule-add]"))?.focus();
+      const emptyGroup = form.querySelector("[data-group-error]:not(:empty)")?.dataset.groupError;
+      (invalidInput || (emptyGroup && form.querySelector(`#add-${emptyGroup}`)) || form.querySelector("[data-rule-add]"))?.focus();
       return;
     }
     const payload = rulePayloadFromForm(this._ruleDraft);
@@ -4487,6 +4527,11 @@ class FinanzplanerPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-import-delete]").forEach((button) => button.addEventListener("click", () => this._deleteImport(button.dataset.importDelete)));
     const ruleForm = this.shadowRoot.querySelector("[data-rule-form]");
     ruleForm?.addEventListener("submit", (event) => this._handleRuleSave(event));
+    for (const control of ruleForm?.querySelectorAll("[data-condition-action]") || []) {
+      control.addEventListener(control.tagName === "SELECT" ? "change" : "click", () => {
+        this._changeRuleCondition(control.dataset.conditionAction, control.dataset.path, control.value);
+      });
+    }
     for (const type of ["input", "change", "focusout"]) ruleForm?.addEventListener(type, (event) => this._updateRuleField(event));
     this.shadowRoot.querySelector("[data-rule-add]")?.addEventListener("click", () => this._changeRuleAllocation());
     this.shadowRoot.querySelectorAll("[data-rule-remove]").forEach((button) => button.addEventListener("click", () => this._changeRuleAllocation(Number(button.dataset.ruleRemove))));
@@ -5275,6 +5320,78 @@ class FinanzplanerPanel extends HTMLElement {
       : `<select ${attributes}>${options}</select>`}${help ? `<small id="${id}-help">${escapeHtml(help)}</small>` : ""}<p class="rule-error" id="${id}-error"></p></div>`;
   }
 
+  _ruleConditionTemplate(item, path, number) {
+    const { field, value } = item;
+    const fieldOptions = Object.entries(conditionLabels).map(([key, label]) =>
+      `<option value="${key}"${field === key ? " selected" : ""}>${escapeHtml(label)}</option>`
+    ).join("");
+    const settings = { constraints: 'required maxlength="160"' };
+    if (field === "account_id") {
+      settings.options = this._ruleReferenceOptions(this._accounts, value, "Konto wählen");
+    } else if (field === "direction") {
+      const directions = { "": "Richtung wählen", income: "Einnahme", expense: "Ausgabe" };
+      if (value === "saving") directions.saving = "Rücklage";
+      settings.options = Object.entries(directions).map(([key, label]) =>
+        `<option value="${key}"${value === key ? " selected" : ""}>${label}</option>`
+      ).join("");
+    } else if (field === "counterparty_account") {
+      settings.constraints = 'required maxlength="80" autocomplete="off"';
+      settings.help = "Gespeicherte Gegenkonten werden maskiert angezeigt.";
+    } else if (field.startsWith("amount_")) {
+      settings.type = "number";
+      settings.constraints = 'required min="0" step="0.01" inputmode="decimal"';
+    }
+    const label = field.startsWith("amount_") ? "Betrag in €" : "Wert";
+    return `<div class="condition-row">
+      <div class="rule-field"><label for="field-${path}">Bedingung ${number}</label>
+        <select id="field-${path}" data-condition-action="field" data-path="${path}">${fieldOptions}</select>
+      </div>
+      ${this._ruleFieldTemplate(path, label, value, settings)}
+      <button class="table-edit-button" type="button" data-condition-action="remove" data-path="${path}" aria-label="Bedingung ${number} entfernen">Entfernen</button>
+    </div>`;
+  }
+
+  _ruleGroupTemplate(group, path = "conditions", depth = 1) {
+    const isRoot = depth === 1;
+    const title = isRoot ? "Bedingungen" : "Gruppe " + path.split("-").slice(1).map((i) => Number(i) + 1).join(".");
+    const rows = group.items.map((item, index) => {
+      const childPath = `${path}-${index}`;
+      return item.operator
+        ? this._ruleGroupTemplate(item, childPath, depth + 1)
+        : this._ruleConditionTemplate(item, childPath, index + 1);
+    }).join("");
+    return `<fieldset class="rule-fieldset condition-group" aria-describedby="${path}-error"${this._ruleSubmitting ? " disabled" : ""}>
+      <legend>${title}</legend>
+      <div class="condition-header">
+        <div class="rule-field">
+          <label for="operator-${path}">Verknüpfung</label>
+          <select id="operator-${path}" data-condition-action="operator" data-path="${path}">
+            <option value="and"${group.operator === "and" ? " selected" : ""}>UND – alle müssen zutreffen</option>
+            <option value="or"${group.operator === "or" ? " selected" : ""}>ODER – mindestens eine muss zutreffen</option>
+          </select>
+        </div>
+        ${isRoot ? "" : `<button type="button" class="table-edit-button" data-condition-action="remove" data-path="${path}" aria-label="${title} entfernen">Gruppe entfernen</button>`}
+      </div>
+      ${rows}
+      <p class="rule-error" data-group-error="${path}" id="${path}-error" aria-live="polite"></p>
+      <div class="rule-actions">
+        <button id="add-${path}" type="button" class="table-edit-button" data-condition-action="add" data-path="${path}">Bedingung hinzufügen</button>
+        ${depth < 8 ? `<button type="button" class="table-edit-button" data-condition-action="group" data-path="${path}">Gruppe hinzufügen</button>` : ""}
+      </div>
+    </fieldset>`;
+  }
+
+  _conditionSummary(group) {
+    return group.items.map((item) => {
+      if (item.operator) return `(${this._conditionSummary(item)})`;
+      let value = item.value;
+      if (item.field === "account_id") value = this._accounts.find((a) => a.id === value)?.label || value;
+      if (item.field === "direction") value = { income: "Einnahme", expense: "Ausgabe", saving: "Rücklage" }[value];
+      if (item.field.startsWith("amount_")) value = formatEuro(Number(value));
+      return `${conditionLabels[item.field]} „${value}“`;
+    }).join(group.operator === "or" ? " ODER " : " UND ");
+  }
+
   _ruleFormTemplate() {
     const draft = this._ruleDraft;
     const disabled = this._ruleSubmitting ? " disabled" : "";
@@ -5295,17 +5412,9 @@ class FinanzplanerPanel extends HTMLElement {
         <fieldset class="rule-fieldset"${disabled}><legend>Regel</legend><div class="rule-fields">
           ${field("label", "Regelname", { constraints: 'required maxlength="120"' })}
           ${this._ruleEditingId !== "new" ? field("active", "Status", { options: `<option value="true"${draft.active ? " selected" : ""}>Aktiv</option><option value="false"${draft.active ? "" : " selected"}>Deaktiviert</option>` }) : ""}
+          ${field("priority", "Priorität", { type: "number", constraints: 'required min="0" max="1000" step="1"', help: "0 bis 1000. Eine höhere Zahl hat Vorrang." })}
         </div></fieldset>
-        <fieldset class="rule-fieldset" aria-describedby="rule-conditions-error"${disabled}><legend>Bedingungen</legend><p class="rule-help">Der Zahlungsempfänger ist optional. Lege mindestens ein Konto oder einen Verwendungszweckfilter fest, wenn kein Zahlungsempfänger bekannt ist.</p><div class="rule-fields">
-          ${field("account_id", "Konto", { options: this._ruleReferenceOptions(this._accounts, draft.account_id, "Alle Konten"), help: "Ein Konto begrenzt die Regel auf diese Zahlungsquelle." })}
-          ${field("counterparty", "Zahlungsempfänger (optional)", { constraints: 'maxlength="160"', help: "Wird der Zahlungsempfänger weggelassen, matcht die Regel über die übrigen Bedingungen." })}
-          ${field("purpose_contains", "Verwendungszweck enthält (optional)", { constraints: 'maxlength="160"', help: "Leer lassen, wenn die Regel für jeden Verwendungszweck gelten soll." })}
-          ${field("direction", "Richtung (optional)", { options: '<option value="">Alle Richtungen</option><option value="income">Einnahme</option><option value="expense">Ausgabe</option>' })}
-          ${field("counterparty_account", "Gegenparteikonto (maskiert, optional)", { constraints: 'maxlength="80"', help: "Nur die maskierte Kontoreferenz wird angezeigt." })}
-          ${field("amount_min", "Mindestbetrag (optional)", { type: "number", constraints: 'min="0" step="0.01" inputmode="decimal"' })}
-          ${field("amount_max", "Höchstbetrag (optional)", { type: "number", constraints: 'min="0" step="0.01" inputmode="decimal"' })}
-          ${field("priority", "Priorität", { type: "number", constraints: 'required min="0" max="1000" step="1"', help: "0 bis 1000; eine höhere Zahl hat Vorrang. Gleiche Priorität kann einen Regelkonflikt ergeben." })}
-        </div><p class="rule-error" data-rule-conditions-error id="rule-conditions-error" aria-live="polite"></p></fieldset>
+        ${this._ruleGroupTemplate(draft.conditions)}
         <fieldset class="rule-fieldset" aria-describedby="rule-share-summary rule-allocations-error"${disabled}><legend>Aufteilungsvorlage</legend>
           <p class="rule-help">Jedes Ziel einmal wählen. Alle Anteile müssen zusammen 100 % ergeben. Es stehen aktive Stammdaten und Tiere zur Auswahl.</p>
           ${allocations}
@@ -5347,15 +5456,19 @@ class FinanzplanerPanel extends HTMLElement {
     };
     const groups = new Map();
     this._rules.forEach((rule) => {
-      const key = rule.account_id || "";
-      if (!groups.has(key)) groups.set(key, { key, label: accountLabelForRule(rule), rules: [] });
+      const account = rule.conditions?.operator === "and"
+        ? rule.conditions.items.find((item) => item.account_id)?.account_id
+        : rule.account_id;
+      const key = account || "";
+      if (!groups.has(key)) groups.set(key, { key, label: accountLabelForRule({ account_id: account }), rules: [] });
       groups.get(key).rules.push(rule);
     });
     const groupsMarkup = [...groups.values()]
       .sort((left, right) => compareLabels(left.label, right.label) || compareLabels(left.key, right.key))
       .map((group) => {
         const rows = [...group.rules].sort(compareRules).map((rule) => {
-          const invalid = Object.keys(this._ruleValidationErrors(this._ruleDraftFromRule(rule))).length > 0;
+          const draft = this._ruleDraftFromRule(rule);
+          const invalid = Object.keys(this._ruleValidationErrors(draft)).length > 0;
           const conflictLabels = ruleConflictIds(rule).map((id) => this._rules.find((candidate) => String(candidate.id) === String(id))?.label || `Regel ${id}`);
           const count = rule.open_conflict_count;
           const affected = count === 1 ? "1 offene Buchung" : `${count} offene Buchungen`;
@@ -5365,7 +5478,7 @@ class FinanzplanerPanel extends HTMLElement {
           const ruleId = String(rule.id);
           const selectionId = `rule-select-${ruleId}`;
           const selected = this._selectedRuleIds.has(ruleId);
-          return `<tr${selected ? " class=\"rule-row--selected\"" : ""}><td class="selection-cell"><label class="rule-selection" for="${escapeHtml(selectionId)}"><input id="${escapeHtml(selectionId)}" name="selected_rules" value="${escapeHtml(ruleId)}" type="checkbox" data-rule-select data-rule-id="${escapeHtml(ruleId)}"${selected ? " checked" : ""}${disabled}><span class="visually-hidden">Regel ${escapeHtml(rule.label)} auswählen</span></label></td><th scope="row">${escapeHtml(rule.label)}</th><td>${rule.active === false ? "Deaktiviert" : conflictLabels.length ? "Aktiv · Regelkonflikt" : "Aktiv"}${invalid ? " · Angaben prüfen" : ""}${conflictMarkup}</td><td class="table-number">${escapeHtml(rule.priority)}</td><td>${escapeHtml(rule.counterparty)}${rule.purpose_contains ? `<p>Verwendungszweck enthält: ${escapeHtml(rule.purpose_contains)}</p>` : ""}</td><td><ul>${(rule.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row, true))}</li>`).join("")}</ul></td><td class="table-actions"><button class="table-edit-button" type="button" data-open-rule-editor="${escapeHtml(ruleId)}" aria-label="Regel ${escapeHtml(rule.label)} bearbeiten"${disabled}>Bearbeiten</button> <button class="table-edit-button" type="button" data-deactivate-rule="${escapeHtml(ruleId)}" aria-label="Regel ${escapeHtml(rule.label)} deaktivieren"${this._ruleSubmitting || rule.active === false ? " disabled" : ""}>Deaktivieren</button></td></tr>`;
+          return `<tr${selected ? " class=\"rule-row--selected\"" : ""}><td class="selection-cell"><label class="rule-selection" for="${escapeHtml(selectionId)}"><input id="${escapeHtml(selectionId)}" name="selected_rules" value="${escapeHtml(ruleId)}" type="checkbox" data-rule-select data-rule-id="${escapeHtml(ruleId)}"${selected ? " checked" : ""}${disabled}><span class="visually-hidden">Regel ${escapeHtml(rule.label)} auswählen</span></label></td><th scope="row">${escapeHtml(rule.label)}</th><td>${rule.active === false ? "Deaktiviert" : conflictLabels.length ? "Aktiv · Regelkonflikt" : "Aktiv"}${invalid ? " · Angaben prüfen" : ""}${conflictMarkup}</td><td class="table-number">${escapeHtml(rule.priority)}</td><td class="condition-summary">${escapeHtml(this._conditionSummary(draft.conditions))}</td><td><ul>${(rule.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row, true))}</li>`).join("")}</ul></td><td class="table-actions"><button class="table-edit-button" type="button" data-open-rule-editor="${escapeHtml(ruleId)}" aria-label="Regel ${escapeHtml(rule.label)} bearbeiten"${disabled}>Bearbeiten</button> <button class="table-edit-button" type="button" data-deactivate-rule="${escapeHtml(ruleId)}" aria-label="Regel ${escapeHtml(rule.label)} deaktivieren"${this._ruleSubmitting || rule.active === false ? " disabled" : ""}>Deaktivieren</button></td></tr>`;
         }).join("");
         return `<tbody><tr class="rule-account-group"><th scope="rowgroup" colspan="7">${escapeHtml(group.label)}</th></tr>${rows}</tbody>`;
       }).join("");
@@ -5373,7 +5486,7 @@ class FinanzplanerPanel extends HTMLElement {
     const selectionDisabled = !this._rules.length || Boolean(disabled);
     return `<div class="management-list-toolbar"><p>${this._rules.filter((rule) => rule.active !== false).length} aktive Regeln · Deaktivierte Regeln bleiben erhalten.</p><button class="table-new-button" type="button" data-open-rule-editor="new"${disabled}>Regel anlegen ${icon("plus", 17)}</button></div>
       <div class="rule-selection-toolbar" aria-label="Regelauswahl"><label class="rule-selection-all" for="rules-select-all"><input id="rules-select-all" name="select_all_rules" type="checkbox" data-rule-select-all aria-controls="rules-table"${selectionState.allSelected ? " checked" : ""}${selectionDisabled ? " disabled" : ""}><span>Alle auswählen</span></label><p class="rule-selection-summary" data-rule-selection-summary aria-live="polite">${selectionState.selectedCount} von ${this._rules.length} ausgewählt</p><button class="bulk-export-button" type="button" data-rule-export${selectionState.selectedCount === 0 || disabled ? " disabled" : ""}>JSON exportieren</button><button class="bulk-export-button" type="button" data-rule-import${disabled ? " disabled" : ""}>JSON importieren</button><input class="visually-hidden" type="file" data-rule-import-file accept=".json,application/json" aria-label="Regel-JSON auswählen"><button class="bulk-delete-button" type="button" data-rule-delete-selected${selectionState.selectedCount === 0 || disabled ? " disabled" : ""}>Auswahl löschen</button></div>
-      <div class="management-table-wrap" tabindex="0" role="region" aria-label="Regelübersicht, horizontal scrollbar"><table id="rules-table" class="management-table"><caption class="visually-hidden">Regeln für Buchungsvorschläge</caption><thead><tr><th scope="col" class="selection-column"><span class="visually-hidden">Auswahl</span></th><th scope="col">Regelname</th><th scope="col">Status</th><th scope="col">Priorität</th><th scope="col">Zahlungsempfänger</th><th scope="col">Aufteilung</th><th scope="col">Aktionen</th></tr></thead>${body}</table></div>`;
+      <div class="management-table-wrap" tabindex="0" role="region" aria-label="Regelübersicht, horizontal scrollbar"><table id="rules-table" class="management-table"><caption class="visually-hidden">Regeln für Buchungsvorschläge</caption><thead><tr><th scope="col" class="selection-column"><span class="visually-hidden">Auswahl</span></th><th scope="col">Regelname</th><th scope="col">Status</th><th scope="col">Priorität</th><th scope="col">Bedingungen</th><th scope="col">Aufteilung</th><th scope="col">Aktionen</th></tr></thead>${body}</table></div>`;
   }
 
   _openResolvedAllocationEditor(bookingId) {

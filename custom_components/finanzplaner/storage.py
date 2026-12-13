@@ -15,6 +15,8 @@ from .core import (
     account_id_for_reference,
     catalog_id_for_label,
     normalize_account_reference,
+    RULE_CONDITION_FIELDS,
+    rule_conditions,
     rule_definition_key,
     sender_from_camt_source,
 )
@@ -274,14 +276,14 @@ def _normalize_rules(data: dict[str, Any]) -> None:
         if not isinstance(rule, dict):
             normalized_rules.append(rule)
             continue
-        rule.setdefault("counterparty_account", None)
-        if isinstance(rule["counterparty_account"], str):
-            rule["counterparty_account"] = normalize_account_reference(rule["counterparty_account"])
-        else:
-            rule["counterparty_account"] = None
-        rule.setdefault("direction", None)
-        rule.setdefault("amount_min", None)
-        rule.setdefault("amount_max", None)
+        if "conditions" not in rule:
+            reference = rule.get("counterparty_account")
+            rule["counterparty_account"] = (
+                normalize_account_reference(reference) if isinstance(reference, str) else None
+            )
+            rule["conditions"] = rule_conditions(rule)
+            for field in RULE_CONDITION_FIELDS:
+                rule.pop(field, None)
         definition_key = rule_definition_key(rule)
         if definition_key in seen_definitions:
             continue
@@ -558,7 +560,7 @@ def migrate_store_data(
 ) -> dict[str, object]:
     """Upgrade legacy data without rewriting explicit v2 account links."""
 
-    if isinstance(stored, dict) and stored.get("version") in (2, STORAGE_VERSION):
+    if isinstance(stored, dict) and stored.get("version") in (2, 3, STORAGE_VERSION):
         return normalize_current_store_data(stored, household_name)
 
     data: dict[str, Any] = deepcopy(empty_data(household_name))
@@ -719,7 +721,7 @@ class FinanceStore:
                 old_minor_version: int,
                 old_data: dict[str, object],
             ) -> dict[str, object]:
-                if old_major_version == 2:
+                if old_major_version in (2, 3):
                     return normalize_current_store_data(old_data, household_name)
                 if old_major_version != 1:
                     raise NotImplementedError(

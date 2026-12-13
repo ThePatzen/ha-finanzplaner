@@ -13,7 +13,9 @@ Payload- und Importtests, insbesondere `tests/test_account_payloads.py` und
 Schemaänderungen erfordern eine Migration und Regressionstestabdeckung. Beim
 Wechsel auf Version 3 behalten bestehende Kontoverknüpfungen, IDs und
 Snapshots ihre Bedeutung. Bestehende Planbeträge erhalten einen ersten
-Eintrag ohne Stichtag. Neue Beträge gelten ab ihrem jeweiligen Stichtag. Direkte
+Eintrag ohne Stichtag. Neue Beträge gelten ab ihrem jeweiligen Stichtag.
+Version 4 übernimmt die bisherigen Regelfelder als UND-Gruppe. Regel-IDs,
+Aufteilungen und historische Zuordnungen bleiben erhalten. Direkte
 Änderungen an Home-Assistant-`.storage`-Dateien sind verboten. Maßgebliche
 Stellen sind `storage.py`, `core.py` und `tests/test_accounts_and_migration.py`.
 
@@ -38,6 +40,13 @@ sind die Importer unter `custom_components/finanzplaner/importers/`,
 `storage.py` und `tests/test_account_import.py`.
 
 ## 6. Regelsemantik
+
+Eine Regel hat eine nicht leere Bedingungsgruppe. UND verlangt alle Einträge,
+ODER mindestens einen. Gruppen können bis zu acht Ebenen tief verschachtelt
+sein. Auch mehrere zutreffende Alternativen ergeben nur einen Treffer pro Regel.
+Maßgeblich für tatsächliche Konflikte ist die Auswertung der gesamten Regel
+an der Buchung. Die Vorabprüfung möglicher Überschneidungen in der Regelliste
+ist ein Hinweis und begrenzt die kombinatorische Suche auf 64 Varianten je Regel.
 
 Nur gültige, eindeutige Treffer mit höchster Priorität dürfen automatisch
 übernommen werden. Konflikte bleiben zur Prüfung offen. Die Regeln liegen in

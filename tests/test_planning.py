@@ -26,12 +26,12 @@ def household():
 
 
 class PlanningTests(unittest.TestCase):
-    def test_v2_upgrade_preserves_links_and_v3_roundtrip(self):
+    def test_v2_upgrade_preserves_links_and_v4_roundtrip(self):
         old = dict(household(), version=2)
         old["bookings"][0]["account_reference"] = "local"
         old["accounts"][1]["account_reference"] = "local"
         migrated = storage.migrate_store_data(old, "Test")
-        self.assertEqual(migrated["version"], 3)
+        self.assertEqual(migrated["version"], 4)
         self.assertEqual(migrated["bookings"][0]["account_id"], "a")
         self.assertEqual(migrated["scenarios"], [])
         self.assertEqual(migrated["goals"], [])

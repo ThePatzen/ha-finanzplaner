@@ -149,6 +149,27 @@ class RuleMatchingTests(unittest.TestCase):
         self.assertEqual(booking, booking_before)
         return result
 
+    def test_groups_match_once_and_only_explain_actual_alternatives(self):
+        rule = self._rule("group")
+        rule.pop("account_id")
+        rule.pop("counterparty")
+        rule["conditions"] = {"operator": "and", "items": [
+            {"account_id": "account-giro"}, {"direction": "expense"},
+            {"operator": "or", "items": [
+                {"counterparty": "markt"}, {"purpose_contains": "einkauf"},
+                {"purpose_contains": "Abonnement"},
+            ]},
+        ]}
+        result = self._suggestion([rule])
+        self.assertEqual(result["status"], "suggested")
+        self.assertNotIn("Abonnement", result["suggestion"]["reason"])
+        self.assertEqual(self._suggestion([rule], account_id="other")["status"], "unresolved")
+        self.assertEqual(self._suggestion([rule], purpose="Sonstiges")["status"], "suggested")
+        rule["conditions"]["items"][2]["items"][0] = {"counterparty": "Anderer Laden"}
+        self.assertEqual(self._suggestion([rule])["status"], "suggested")
+        self.assertEqual(self._suggestion([rule], purpose="Sonstiges")["status"], "unresolved")
+        self.assertEqual(self._suggestion([rule, self._rule("other")])["status"], "conflict")
+
     def test_highest_priority_rule_wins(self):
         result = self._suggestion([
             self._rule("rule-low", priority=10),
@@ -263,6 +284,30 @@ class RuleMatchingTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "conflict")
         self.assertEqual(result["conflicts"], ["rule-a", "rule-b"])
+
+    def test_nested_or_accepts_either_conjunction_but_does_not_mix_branches(self):
+        rule = {"id": "r", "label": "Gruppen", "active": True,
+                "allocations": [{"target": "household", "share_percent": 100}]}
+        rule["conditions"] = {"operator": "or", "items": [
+            {"operator": "and", "items": [{"purpose_contains": "Markt"}, {"amount_min": 50}]},
+            {"operator": "and", "items": [{"purpose_contains": "Laden"}, {"amount_max": 45}]},
+        ]}
+        self.assertEqual(self._suggestion([rule], purpose="Markt")["status"], "unresolved")
+        self.assertEqual(self._suggestion([rule], purpose="Laden")["status"], "suggested")
+
+    def test_potential_conflict_checks_or_branches_with_shared_account(self):
+        grouped = {
+            "id": "group", "active": True, "priority": 100,
+            "conditions": {"operator": "and", "items": [
+                {"account_id": "account-giro"},
+                {"operator": "or", "items": [
+                    {"counterparty": "Markt"}, {"purpose_contains": "Test"},
+                ]},
+            ]},
+        }
+        self.assertEqual(load_core().rule_conflict_index([
+            grouped, self._rule("same"), self._rule("other", account_id="another"),
+        ]), {"group": ["same"], "same": ["group"]})
 
     def test_rule_conflict_index_lists_active_same_priority_overlaps(self):
         core = load_core()

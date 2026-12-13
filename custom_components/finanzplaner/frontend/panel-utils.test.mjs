@@ -201,26 +201,20 @@ test("labels resolved booking origins with the matching rule or manual assignmen
   assert.equal(utils.resolvedBookingSourceLabel({}), "Manuell zugeordnet");
 });
 
-test("rulePayloadFromForm trims text and keeps null filters", () => {
+test("rulePayloadFromForm trims text and omits unused legacy filters", () => {
   assert.deepEqual(utils.rulePayloadFromForm({
     label: "  Supermarkt  ",
     active: true,
     priority: "20",
-    account_id: "account-giro",
-    counterparty: "  Supermarkt AG ",
-    purpose_contains: "  ",
+    conditions: utils.ruleConditionDraft({
+      account_id: "account-giro", counterparty: "  Supermarkt AG ", purpose_contains: "  ",
+    }),
     allocations: [{ target: "household", share_percent: 100 }],
   }), {
     label: "Supermarkt",
     active: true,
     priority: 20,
-    account_id: "account-giro",
-    counterparty: "Supermarkt AG",
-    purpose_contains: null,
-    direction: null,
-    counterparty_account: null,
-    amount_min: null,
-    amount_max: null,
+    conditions: { operator: "and", items: [{ account_id: "account-giro" }, { counterparty: "Supermarkt AG" }] },
     allocations: [{ target: "household", share_percent: 100 }],
   });
 });
@@ -231,9 +225,7 @@ test("rulePayloadFromForm copies allocation rows", () => {
     label: "Supermarkt",
     active: true,
     priority: 20,
-    account_id: null,
-    counterparty: "Supermarkt AG",
-    purpose_contains: "Einkauf",
+    conditions: utils.ruleConditionDraft({ counterparty: "Supermarkt AG", purpose_contains: "Einkauf" }),
     allocations: [allocation],
   });
 
@@ -1184,9 +1176,8 @@ test("overview ignores old month responses and requests the local calendar month
 
 function validRuleDraft() {
   return {
-    label: "Lebensmittel", active: true, priority: "100", account_id: "",
-    counterparty: "Laden", purpose_contains: "", direction: "",
-    counterparty_account: "", amount_min: "", amount_max: "",
+    label: "Lebensmittel", active: true, priority: "100",
+    conditions: utils.ruleConditionDraft({ counterparty: "Laden" }),
     allocations: [{ target: "household", share_percent: "100", area_id: "", category_id: "", project_id: "", pet_id: "" }],
   };
 }
@@ -1237,9 +1228,9 @@ test("confirmed booking opens a prefilled rule with its purpose filter and no PO
     return new Response(JSON.stringify({ rules: [], accounts: [], persons: [], pets: [], catalogs: {} }), { headers: { "Content-Type": "application/json" } });
   } };
   await panel._openRuleFromBooking("b1");
-  assert.equal(panel._ruleDraft.purpose_contains, "Private Details");
-  assert.equal(panel._ruleDraft.counterparty, "Laden");
-  assert.equal(panel._ruleDraft.account_id, "a1");
+  assert.deepEqual(utils.rulePayloadFromForm(panel._ruleDraft).conditions, {
+    operator: "and", items: [{ account_id: "a1" }, { counterparty: "Laden" }, { purpose_contains: "Private Details" }],
+  });
   assert.deepEqual(Array.from(panel._ruleDraft.allocations, (row) => Number(row.share_percent)), [33.33, 66.67]);
   assert.equal(panel._ruleSourceBookingId, "b1");
 });
@@ -1257,7 +1248,7 @@ test("confirmed booking keeps a missing counterparty empty and derives the rule 
     return new Response(JSON.stringify({ rules: [], accounts: [], persons: [], pets: [], catalogs: {} }), { headers: { "Content-Type": "application/json" } });
   } };
   await panel._openRuleFromBooking("b-mt940");
-  assert.equal(panel._ruleDraft.counterparty, "");
+  assert.equal(panel._ruleDraft.conditions.items.some((row) => row.field === "counterparty"), false);
   assert.equal(panel._ruleDraft.label, "Sparenzu POS 166,90 AT K1 05.06. 10:30");
   assert.doesNotMatch(panel._ruleFormTemplate(), /data-rule-field="counterparty"[^>]* required/);
 });
@@ -1344,7 +1335,7 @@ test("saving a booking rule validates the edited payload and persists once and r
   await first;
   assert.deepEqual(writes.map((write) => write.url), ["/api/finanzplaner/rules"]);
   assert.equal(writes[0].body.label, "Lebensmittel");
-  assert.equal(writes[0].body.purpose_contains, null);
+  assert.deepEqual(writes[0].body.conditions, { operator: "and", items: [{ counterparty: "Laden" }] });
   assert.equal(writes[0].body.allocations[0].share_percent, 100);
   assert.equal(panel._ruleEditingId, null);
   assert.equal(panel._ruleSubmitting, false);
@@ -1385,22 +1376,54 @@ test("rule validation enforces percentage bounds without rounding", async () => 
 test("rule validation allows a missing counterparty when another condition exists", () => {
   const panel = ruleTestPanel();
   const draft = validRuleDraft();
-  draft.counterparty = "";
-  draft.purpose_contains = "POS";
+  draft.conditions = utils.ruleConditionDraft({ purpose_contains: "POS" });
   assert.deepEqual(Object.keys(panel._ruleValidationErrors(draft)), []);
-  draft.purpose_contains = "";
-  assert.equal(panel._ruleValidationErrors(draft).conditions, "Eine Regel benötigt mindestens eine Bedingung.");
+  draft.conditions.items = [];
+  assert.match(panel._ruleValidationErrors(draft).conditions, /mindestens eine Bedingung/);
 });
 
 test("rule text validation uses 120 for labels and 160 for matching filters", () => {
   const panel = ruleTestPanel();
   for (const [field, limit] of [["label", 120], ["counterparty", 160], ["purpose_contains", 160]]) {
     const draft = validRuleDraft();
-    draft[field] = "x".repeat(limit);
-    assert.equal(panel._ruleValidationErrors(draft)[field], undefined, `${field} boundary`);
-    draft[field] += "x";
-    assert.ok(panel._ruleValidationErrors(draft)[field], `${field} overflow`);
+    for (const size of [limit, limit + 1]) {
+      const value = "x".repeat(size);
+      if (field === "label") draft.label = value;
+      else draft.conditions = utils.ruleConditionDraft({ [field]: value });
+      const errors = panel._ruleValidationErrors(draft);
+      assert.equal(Boolean(errors[field === "label" ? "label" : "conditions-0"]), size > limit);
+    }
   }
+});
+
+test("nested groups round trip independently and edits stay local until save", () => {
+  const panel = ruleTestPanel();
+  const rule = { ...validRuleDraft(), conditions: { operator: "and", items: [
+    { direction: "expense" }, { operator: "or", items: [
+      { counterparty: "Markt" }, { purpose_contains: "Filiale" }, { purpose_contains: "Abholung" },
+    ] },
+  ] } };
+  panel._ruleDraft = panel._ruleDraftFromRule(rule);
+  panel._ruleBaseline = panel._ruleDraftFromRule(rule);
+  assert.deepEqual(utils.rulePayloadFromForm(panel._ruleDraft).conditions, rule.conditions);
+  assert.equal(panel._ruleHasChanges(), false);
+  assert.match(panel._ruleFormTemplate(), /value="expense" selected/);
+  assert.match(panel._conditionSummary(panel._ruleDraft.conditions), /Ausgabe.* UND \(.*Markt.* ODER .*Filiale.* ODER .*Abholung.*\)/);
+  panel._changeRuleCondition("group", "conditions-1");
+  assert.equal(panel._conditionAt("conditions-1-3").operator, "and");
+  assert.ok(panel._ruleValidationErrors(panel._ruleDraft)["conditions-1-3-0"]);
+  panel._changeRuleCondition("field", "conditions-1-3-0", "amount_min");
+  panel._conditionAt("conditions-1-3-0").value = "10";
+  panel._changeRuleCondition("add", "conditions-1-3");
+  panel._changeRuleCondition("field", "conditions-1-3-1", "amount_max");
+  panel._conditionAt("conditions-1-3-1").value = "5";
+  assert.ok(panel._ruleValidationErrors(panel._ruleDraft)["conditions-1-3-1"]);
+  panel._changeRuleCondition("operator", "conditions-1-3", "or");
+  assert.deepEqual(Object.keys(panel._ruleValidationErrors(panel._ruleDraft)), []);
+  assert.equal(panel._ruleHasChanges(), true);
+  assert.equal(rule.conditions.items[1].items.length, 3);
+  panel._changeRuleCondition("remove", "conditions-1-3");
+  assert.equal(panel._ruleHasChanges(), false);
 });
 
 test("a booking template with invalid percentages and references can be repaired and explicitly saved", async () => {
@@ -1425,19 +1448,19 @@ test("a booking template with invalid percentages and references can be repaired
   await panel._openRuleFromBooking(booking.id);
   assert.equal(writes.length, 0);
   assert.equal(panel._ruleDraft.allocations[0].share_percent, "0");
-  assert.ok(panel._ruleValidationErrors(panel._ruleDraft).account_id);
+  assert.ok(panel._ruleValidationErrors(panel._ruleDraft)["conditions-0"]);
   assert.ok(panel._ruleValidationErrors(panel._ruleDraft)["0-target"]);
   assert.ok(panel._ruleValidationErrors(panel._ruleDraft)["0-category_id"]);
-  panel._ruleDraft.account_id = "";
+  panel._changeRuleCondition("remove", "conditions-0");
   Object.assign(panel._ruleDraft.allocations[0], { target: "person.anna", share_percent: "0.01", category_id: "", pet_id: "" });
   panel._ruleDraft.allocations[1].share_percent = "99.99";
-  panel._ruleDraft.purpose_contains = "Bewusst ergänzt";
+  panel._conditionAt("conditions-1").value = "Bewusst ergänzt";
   assert.equal(writes.length, 0, "editing must not save automatically");
   assert.deepEqual(Object.keys(panel._ruleValidationErrors(panel._ruleDraft)), []);
   await panel._handleRuleSave({ preventDefault() {}, currentTarget: { querySelector: () => null, querySelectorAll: () => [] } });
   assert.deepEqual(writes, [{ url: "/api/finanzplaner/rules", body: {
-    label: "Laden", active: true, priority: 100, account_id: null, counterparty: "Laden", purpose_contains: "Bewusst ergänzt",
-    direction: null, counterparty_account: null, amount_min: null, amount_max: null,
+    label: "Laden", active: true, priority: 100,
+    conditions: { operator: "and", items: [{ counterparty: "Laden" }, { purpose_contains: "Bewusst ergänzt" }] },
     allocations: [
       { target: "person.anna", share_percent: 0.01, category_id: null, area_id: null, project_id: null, pet_id: null },
       { target: "household", share_percent: 99.99, category_id: null, area_id: null, project_id: null, pet_id: null },

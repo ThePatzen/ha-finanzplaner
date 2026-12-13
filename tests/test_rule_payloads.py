@@ -88,6 +88,30 @@ def _load_http_module():
 
 
 class RuleStorageTests(unittest.TestCase):
+    def test_v3_rules_migrate_once_to_and_without_changing_booking_snapshots(self):
+        old = {
+            "version": 3,
+            "rules": [{
+                "id": "r", "account_id": "a", "counterparty": "Markt",
+                "amount_min": 0, "purpose_contains": None, "priority": 110,
+                "allocations": [{"target": "household", "share_percent": 100}],
+            }],
+            "bookings": [{"id": "b", "account_id": "a", "status": "resolved",
+                          "matched_rule": {"rule_id": "r", "reason": "Bisher"}}],
+        }
+        original = deepcopy(old)
+        migrated = storage.migrate_store_data(old, "Test")
+        self.assertEqual(migrated["version"], 4)
+        rule = migrated["rules"][0]
+        self.assertEqual(rule["conditions"], {"operator": "and", "items": [
+            {"account_id": "a"}, {"counterparty": "Markt"}, {"amount_min": 0},
+        ]})
+        for key in ("id", "priority", "allocations"):
+            self.assertEqual(rule[key], old["rules"][0][key])
+        self.assertEqual(migrated["bookings"][0]["matched_rule"], old["bookings"][0]["matched_rule"])
+        self.assertEqual(migrated, storage.normalize_current_store_data(migrated, "Test"))
+        self.assertEqual(old, original)
+
     def test_current_store_removes_identical_duplicate_rules_and_keeps_first_id(self):
         rule = {
             "id": "rule-first",
@@ -109,19 +133,18 @@ class RuleStorageTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in data["rules"]], ["rule-first"])
 
-    def test_legacy_rules_receive_null_optional_conditions_without_mutation(self):
+    def test_legacy_rules_do_not_get_filters_for_missing_fields(self):
         data = storage.normalize_current_store_data(
             {"version": 2, "rules": [{"id": "r1"}]}, "Test"
         )
-        self.assertIsNone(data["rules"][0]["amount_min"])
-        self.assertIsNone(data["rules"][0]["direction"])
+        self.assertEqual(data["rules"][0]["conditions"], {"operator": "and", "items": []})
 
     def test_malformed_counterparty_account_is_dropped_safely(self):
         data = storage.normalize_current_store_data(
             {"version": 2, "rules": [{"id": "r1", "counterparty_account": {"bad": True}}]},
             "Test",
         )
-        self.assertIsNone(data["rules"][0]["counterparty_account"])
+        self.assertEqual(data["rules"][0]["conditions"]["items"], [])
 
     def test_current_store_adds_empty_rules_without_changing_bookings(self):
         data = storage.normalize_current_store_data(
@@ -361,9 +384,10 @@ class RuleViewTests(unittest.TestCase):
         self.assertNotIn(created["id"], existing_ids)
         self.assertEqual(len(created["id"]), 32)
         self.assertEqual(created["label"], "Strom Abschlag")
-        self.assertEqual(created["account_id"], "account-1")
-        self.assertEqual(created["counterparty"], "Energie AG")
-        self.assertEqual(created["purpose_contains"], "Monats Abschlag")
+        self.assertEqual(created["conditions"], {"operator": "and", "items": [
+            {"account_id": "account-1"}, {"counterparty": "Energie AG"},
+            {"purpose_contains": "Monats Abschlag"},
+        ]})
         self.assertTrue(created["active"])
         self.assertEqual(result["rule"]["id"], created["id"])
         self.assertEqual(self.coordinator.store.save_count, 1)
@@ -429,11 +453,11 @@ class RuleViewTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(result["version"], 1)
+        self.assertEqual(result["version"], 2)
         self.assertEqual(len(result["rules"]), 1)
         exported = result["rules"][0]
         self.assertEqual(exported["label"], "Bestehende Regel")
-        self.assertEqual(exported["counterparty_account"], "AT123456789012345678")
+        self.assertIn({"counterparty_account": "AT123456789012345678"}, exported["conditions"]["items"])
         self.assertNotIn("id", exported)
         self.assertNotIn("account", exported)
         self.assertNotIn("conflict_rule_ids", exported)
@@ -684,6 +708,54 @@ class RuleViewTests(unittest.TestCase):
         history = asyncio.run(self.http.BookingHistoryView().get(request))
         self.assertNotIn("conflicts", history["bookings"][0])
 
+    def test_nested_rule_masked_edit_export_and_reimport(self):
+        payload = {
+            "label": "Einkäufe", "priority": 120,
+            "conditions": {"operator": "and", "items": [
+                {"account_id": "account-1"},
+                {"operator": "or", "items": [
+                    {"counterparty_account": "TEST-REF-1234"},
+                    {"purpose_contains": "Markt"},
+                ]},
+            ]},
+            "allocations": [{"target": "household", "share_percent": 100}],
+        }
+        created = asyncio.run(self.http.RulesView().post(self._request(payload)))["rule"]
+        self.assertNotIn("TEST-REF", str(created))
+        self.assertIn("…1234", str(created))
+        rule_id = created["id"]
+        edit = {"label": "Einkauf", "conditions": created["conditions"]}
+        updated = asyncio.run(self.http.RuleView().post(self._request(edit), rule_id))
+        self.assertNotIn("TEST-REF", str(updated))
+        exported = asyncio.run(self.http.RuleExportView().post(self._request({"rule_ids": [rule_id]})))
+        self.assertEqual(exported["rules"][0]["conditions"], payload["conditions"])
+        result = asyncio.run(self.http.RuleImportView().post(self._request(exported)))
+        self.assertEqual(result["skipped_duplicates"], 1)
+        exported["rules"][0]["label"] = "Neue Regel"
+        result = asyncio.run(self.http.RuleImportView().post(self._request(exported)))
+        self.assertEqual(result["imported"], 1)
+        self.assertEqual(self.coordinator.store.data["rules"][-1]["conditions"], payload["conditions"])
+
+    def test_invalid_group_import_is_atomic(self):
+        before = deepcopy(self.coordinator.store.data)
+        for group in [
+            {"operator": "or", "items": []},
+            {"operator": "not", "items": [{"counterparty": "Test"}]},
+            {"operator": "and", "items": [{"direction": "expense"}, {"operator": "or", "items": []}]},
+            {"operator": "or", "items": [{"amount_min": -1}]},
+            {"operator": "and", "items": [{"amount_min": 20}, {"amount_max": 10}]},
+            {"operator": "and", "items": [{"account_id": "missing"}]},
+            {"operator": "or", "items": [{"purpose_contains": " "}]},
+            {"operator": "or", "items": [{"counterparty_account": "…1234"}]},
+        ]:
+            invalid = {"label": "Test", "conditions": group,
+                       "allocations": [{"target": "household", "share_percent": 100}]}
+            request = self._request({"version": 2, "rules": [self._valid_rule_payload(), invalid]})
+            with self.subTest(group=group), self.assertRaises(self.bad_request):
+                asyncio.run(self.http.RuleImportView().post(request))
+        self.assertEqual(self.coordinator.store.data, before)
+        self.assertEqual(self.coordinator.store.save_count, 0)
+
     def test_rule_conditions_round_trip_and_counterparty_account_is_masked(self):
         payload = self._valid_rule_payload()
         payload.update({
@@ -699,9 +771,9 @@ class RuleViewTests(unittest.TestCase):
         self.assertEqual(response_rule["amount_min"], 40.0)
         self.assertEqual(response_rule["amount_max"], 50.0)
         self.assertNotIn("AT123456789012345678", str(created))
-        self.assertEqual(
-            self.coordinator.store.data["rules"][-1]["counterparty_account"],
-            "AT123456789012345678",
+        self.assertIn(
+            {"counterparty_account": "AT123456789012345678"},
+            self.coordinator.store.data["rules"][-1]["conditions"]["items"],
         )
 
     def test_opaque_id_collision_round_trips_get_update_and_deactivation(self):
@@ -1409,6 +1481,41 @@ class UnresolvedRuleProjectionTests(unittest.TestCase):
 class AutomaticRuleApplicationTests(unittest.TestCase):
     setUp = RuleViewTests.setUp
     _request = RuleViewTests._request
+
+    def test_saved_group_survives_reload_and_applies_once_per_matching_booking(self):
+        data = self.coordinator.store.data
+        original = deepcopy(data["bookings"][0])
+        data["rules"] = []
+        booking = data["bookings"][1]
+        booking.update(counterparty="Laden Nord", purpose="Abholung")
+        data["bookings"].extend([
+            dict(booking, id="alternative", counterparty="Andere Firma", purpose="Versand"),
+            dict(booking, id="income", amount=15),
+            dict(booking, id="other-account", account_id="another"),
+        ])
+        payload = {
+            "label": "Bestellung", "priority": 120,
+            "conditions": {"operator": "and", "items": [
+                {"account_id": "account-1"}, {"direction": "expense"},
+                {"operator": "or", "items": [
+                    {"counterparty": "Laden"}, {"purpose_contains": "Abholung"},
+                    {"purpose_contains": "Versand"},
+                ]},
+            ]},
+            "allocations": [{"target": "household", "share_percent": 100}],
+        }
+        created = asyncio.run(self.http.RulesView().post(self._request(payload)))["rule"]
+        self.assertEqual(booking["status"], "unresolved")
+        data["rules"] = storage.normalize_current_store_data(data, "Test")["rules"]
+        result = asyncio.run(self.http.ApplyRulesView().post(self._request({})))
+        self.assertEqual((result["applied"], result["conflicts"], result["unresolved"]), (2, 0, 2))
+        self.assertEqual(data["bookings"][0], original)
+        for matched in data["bookings"][1:3]:
+            self.assertEqual(matched["matched_rule"]["rule_id"], created["id"])
+            self.assertEqual(len(matched["allocations"]), 1)
+        self.assertIn("Versand", data["bookings"][2]["matched_rule"]["reason"])
+        self.assertNotIn("Laden", data["bookings"][2]["matched_rule"]["reason"])
+        self.assertTrue(all(b["status"] == "unresolved" for b in data["bookings"][3:]))
 
     def test_apply_rules_resolves_only_unique_matches_and_reports_conflicts(self):
         unique = {

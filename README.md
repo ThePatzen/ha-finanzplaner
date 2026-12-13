@@ -191,13 +191,23 @@ Kontoinhaber und Zuordnungsziele stammen aus den vorhandenen Home-Assistant-`per
 
 ## Buchungsregeln
 
-Öffne `Regeln` und wähle `Regel anlegen`, um eine Vorlage für künftige Buchungsvorschläge zu speichern. Vergib einen Namen und trage einen kennzeichnenden Teil des Zahlungsempfängers ein, sofern er bekannt ist. Wenn du ein Konto auswählst, grenzt die Regel die Zahlungsquelle auf genau dieses Konto ein. Finanzplaner trimmt und normalisiert die Konto-ID und vergleicht sie anschließend exakt. Der Zahlungsempfänger ist optional; wenn er fehlt, muss die Regel über ein Konto oder `Verwendungszweck enthält (optional)` eingeschränkt werden. Beim Zahlungsempfänger normalisiert Finanzplaner den Leerraum, ignoriert die Groß- und Kleinschreibung und prüft, ob der Regelwert im vollständigen Zahlungsempfänger enthalten ist. Eine Regelaufteilung enthält jedes Ziel höchstens einmal; ihre Anteile müssen zusammen 100 Prozent ergeben.
+Öffne `Regeln` und wähle `Regel anlegen`. Gib der Regel einen Namen und wähle unter `Bedingungen` die Verknüpfung. Bei **UND** müssen alle Bedingungen zutreffen. Bei **ODER** reicht eine. Über `Bedingung hinzufügen` kannst du dasselbe Feld mehrfach verwenden. Mit `Gruppe hinzufügen` verschachtelst du Bedingungen bis zu acht Ebenen tief. Jede Gruppe braucht mindestens eine Bedingung.
+
+So ordnest du beispielsweise Ausgaben eines Händlers auf einem bestimmten Konto zu, auch wenn der Händler unter verschiedenen Namen abbucht.
+
+1. Wähle **UND** für die äußere Gruppe. Lege `Konto` und `Richtung` mit dem Wert `Ausgabe` fest.
+2. Füge eine Gruppe mit **ODER** hinzu. Trage dort den Händlernamen unter `Zahlungsempfänger enthält` und ein typisches Kürzel unter `Verwendungszweck enthält` ein.
+3. Lege die Aufteilung fest und speichere die Regel. Jedes Ziel darf einmal vorkommen. Die Anteile müssen zusammen 100 Prozent ergeben.
+
+Der Finanzplaner vergleicht Konto-IDs exakt. Bei Zahlungsempfänger und Verwendungszweck sucht er nach Textabschnitten und ignoriert Groß- und Kleinschreibung sowie überzählige Leerzeichen. Auch wenn mehrere Alternativen zutreffen, zählt die Regel einmal.
 
 Die Regelübersicht gruppiert die Regeln nach Konto und blendet die wiederholte Konto-Spalte aus. Die Kontogruppen werden alphabetisch angezeigt; innerhalb einer Gruppe entspricht die Reihenfolge dem Matching: höchste Priorität zuerst, bei gleicher Priorität alphabetisch nach Regelname.
 
 Regeln lassen sich in der Übersicht einzeln oder mit `Alle auswählen` markieren. Die Auswahl kann als versioniertes JSON exportiert werden. Über `JSON importieren` werden Regeldefinitionen ergänzt; der Import validiert die gesamte Datei vor dem Speichern und vergibt neue lokale Regel-IDs. Mit `Auswahl löschen` können markierte Regeln nach einer Bestätigung dauerhaft entfernt werden. Bereits übernommene Buchungen und ihre gespeicherten Regel-Snapshots bleiben dabei unverändert.
 
-Für eine offene Buchung prüft Finanzplaner nur aktive Regeln. Wenn die Regel ein Konto festlegt, muss die Buchung genau diesem Konto entsprechen. Wenn die Regel einen Zahlungsempfänger festlegt, muss dieser Regelwert im Zahlungsempfänger vorkommen; fehlt die Bedingung, wird sie nicht geprüft. Der optionale Verwendungszweckfilter muss zusätzlich zutreffen. Die Regel mit der höchsten Priorität liefert den Vorschlag. Treffen mehrere Regeln mit gleicher höchster Priorität zu, zeigt die Prüfliste `Regelkonflikt` an; die Buchung wird nicht automatisch übernommen. Ein eindeutiger Treffer wird nur übernommen, wenn seine Aufteilung serverseitig weiterhin gültig ist.
+Bestehende Regeln werden beim Update einzeln als UND-Gruppen übernommen. Der JSON-Export verwendet Version 2. Der Import liest auch Dateien der Version 1 und behandelt deren Bedingungen als UND-Gruppe.
+
+Für eine offene Buchung prüft Finanzplaner nur aktive Regeln. Die Regel mit der höchsten Priorität liefert den Vorschlag. Treffen mehrere Regeln mit gleicher höchster Priorität zu, zeigt die Prüfliste `Regelkonflikt` an; die Buchung wird nicht automatisch übernommen. Ein eindeutiger Treffer wird nur übernommen, wenn seine Aufteilung serverseitig weiterhin gültig ist.
 
 Die Prüfliste nennt bei einem `Regelkonflikt` die passenden Regeln und ihre gemeinsame Priorität. In der Regelliste siehst du die Konfliktpartner und die Anzahl der betroffenen offenen Buchungen. So erkennst du auch, wenn eine Regel für den Zahlungsempfänger und eine andere für den Verwendungszweck dieselbe Buchung treffen. Duplikate und bereits übernommene Buchungen zählen nicht mit. Die Regelliste warnt weiterhin vor möglichen Überschneidungen, auch wenn noch keine offene Buchung betroffen ist.
 
