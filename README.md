@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.24.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.24.1](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -53,7 +53,8 @@ Personen übernimmt Finanzplaner aus Home Assistant (`person.*`).
 ### Zugriff und Datenschutz
 
 **Standardmäßig können nur Home-Assistant-Administratoren den Finanzplaner
-öffnen.** Das gilt auch nach dem Update. Unter **Einstellungen → Geräte &
+öffnen.** Bestehende Freigaben bleiben beim Update erhalten.
+Unter **Einstellungen → Geräte &
 Dienste → Finanzplaner → Konfigurieren** kannst du weitere Benutzer auswählen.
 Speichere eine leere Auswahl, um alle zusätzlichen Freigaben zu entfernen.
 Änderungen gelten ab der nächsten Anfrage, ohne Neustart.
@@ -61,8 +62,16 @@ Speichere eine leere Auswahl, um alle zusätzlichen Freigaben zu entfernen.
 Freigegebene Benutzer können alle gemeinsamen Finanzdaten ansehen, bearbeiten
 und exportieren. Die Freigabe gilt für das Panel, die API und die Aktion zum
 Bestätigen eines Futterkaufs. Automationen ohne Benutzerkontext laufen weiter.
-Bei zusätzlichen Freigaben kann der Menüpunkt auch für andere Benutzer sichtbar
-sein. Beim Öffnen erhalten sie einen Hinweis auf die fehlende Berechtigung.
+
+Auf HA-Versionen mit kontobasierter Seitenleiste (getestet mit 2026.12.2)
+blendet der Finanzplaner seinen Menüpunkt für Benutzer ohne Freigabe aus.
+Er erscheint bei einer Freigabe wieder, sofern du ihn nicht selbst ausgeblendet
+hast. Andere Menüpunkte und ihre Reihenfolge bleiben erhalten.
+
+Wer die Seitenleiste selbst bearbeitet, kann den Eintrag wieder einblenden.
+Auch wenn der Finanzplaner als Standardansicht festgelegt ist oder HA die
+Seitenleiste nur im Browser speichert (z. B. 2024.7.0), kann der Eintrag
+sichtbar bleiben. Ohne Berechtigung bleibt der Zugriff gesperrt.
 
 **Die Sensoren bleiben für alle angemeldeten Benutzer sichtbar.** Dazu gehören
 auch Geldbeträge und Warnungen. Die Zuordnung von Personen zu Konten oder

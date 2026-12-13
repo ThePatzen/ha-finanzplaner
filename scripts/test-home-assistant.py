@@ -15,6 +15,7 @@ import aiohttp
 from homeassistant import bootstrap, core, loader, runner
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.components import frontend
+from homeassistant.components.frontend import storage as frontend_storage
 from homeassistant.exceptions import Unauthorized
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import __version__
@@ -67,6 +68,22 @@ def panel_exists(hass: core.HomeAssistant) -> bool:
     return DOMAIN in hass.data[frontend.DATA_PANELS]
 
 
+async def check_sidebar_events(hass):
+    """Check user creation and promotion without an options save."""
+    user = await hass.auth.async_create_user("New", group_ids=[GROUP_ID_USER])
+    await hass.async_block_till_done()
+    store = await frontend_storage.async_user_store(hass, user.id)
+    assert DOMAIN in store.data["sidebar"]["hiddenPanels"]
+    await hass.auth.async_update_user(user, group_ids=[GROUP_ID_ADMIN])
+    await hass.async_block_till_done()
+    assert DOMAIN not in store.data["sidebar"]["hiddenPanels"]
+    await hass.auth.async_update_user(user, group_ids=[GROUP_ID_USER])
+    await hass.async_block_till_done()
+    assert DOMAIN in store.data["sidebar"]["hiddenPanels"]
+    await hass.auth.async_remove_user(user)
+    print("Sidebar updates, notifications, user creation and role changes passed.")
+
+
 async def check_access(hass, entry, session, api):
     """Exercise real HA authentication, option changes and every finance route."""
     async def create_login(name, group):
@@ -94,12 +111,38 @@ async def check_access(hass, entry, session, api):
         await hass.async_block_till_done()
         assert entry.options["allowed_user_ids"] == selected
 
-    _, admin = await create_login("Admin", GROUP_ID_ADMIN)
+    admin_id, admin = await create_login("Admin", GROUP_ID_ADMIN)
     member_id, member = await create_login("Alex", GROUP_ID_USER)
     other_id, other = await create_login("Alex", GROUP_ID_USER)
     await check_overview(admin, 200)
     await check_overview(member, 403)
+    await hass.async_block_till_done()
+    account_sidebar = hasattr(frontend_storage, "UserStore")
+    if account_sidebar:
+        preferences = {"panelOrder": ["energy", "map"], "hiddenPanels": ["history"]}
+        other_store = await frontend_storage.async_user_store(hass, other_id)
+        await other_store.async_set_item("sidebar", preferences)
+        notifications = []
+        unsubscribe = other_store.async_subscribe("sidebar", lambda: notifications.append(True))
     await configure([member_id])
+    if account_sidebar:
+        assert notifications == [True]
+        assert other_store.data["sidebar"]["panelOrder"] == preferences["panelOrder"]
+        assert other_store.data["sidebar"]["hiddenPanels"] == ["history", DOMAIN]
+        member_store = await frontend_storage.async_user_store(hass, member_id)
+        admin_store = await frontend_storage.async_user_store(hass, admin_id)
+        assert DOMAIN not in member_store.data.get("sidebar", {}).get("hiddenPanels", [])
+        assert DOMAIN not in admin_store.data.get("sidebar", {}).get("hiddenPanels", [])
+        await configure([other_id])
+        assert other_store.data["sidebar"] == preferences
+        assert DOMAIN in member_store.data["sidebar"]["hiddenPanels"]
+        await check_overview(member, 403)
+        await configure([member_id])
+        assert DOMAIN not in member_store.data["sidebar"]["hiddenPanels"]
+        unsubscribe()
+        await check_sidebar_events(hass)
+    else:
+        assert __version__ == "2024.7.0", "Check the frontend sidebar storage API"
     await check_overview(admin, 200)
     await check_overview(member, 200)
     await check_overview(other, 403)

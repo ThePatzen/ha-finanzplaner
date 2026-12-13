@@ -15,6 +15,7 @@ from .const import (
     PLATFORMS,
     panel_static_path,
 )
+from .sidebar import async_setup_sidebar, async_sync_sidebar
 
 # Keep the finance modules importable without installing Home Assistant.
 try:
@@ -147,6 +148,7 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_panel))
     hass.data[DOMAIN][entry.entry_id] = coordinator
     try:
+        await async_setup_sidebar(hass, entry)
         await async_setup_services(hass, entry.entry_id)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
@@ -181,6 +183,7 @@ def _register_panel(hass: Any, entry: Any, *, update: bool = False) -> None:
 
 async def _async_update_panel(hass: Any, entry: Any) -> None:
     """Prompt open panels to recheck access without reloading sensors."""
+    await async_sync_sidebar(hass, entry)
     _register_panel(hass, entry, update=True)
 
 

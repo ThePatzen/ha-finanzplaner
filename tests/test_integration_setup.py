@@ -58,6 +58,9 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         services_module.async_unload_services = AsyncMock()
         modules = {
             "homeassistant": ModuleType("homeassistant"),
+            "homeassistant.auth": SimpleNamespace(
+                EVENT_USER_ADDED="user_added", EVENT_USER_UPDATED="user_updated"
+            ),
             "homeassistant.components": components,
             "homeassistant.components.frontend": frontend,
             "homeassistant.components.http": http,
@@ -67,6 +70,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         }
         hass = SimpleNamespace(
             data={DOMAIN: {}},
+            bus=SimpleNamespace(async_listen=Mock()),
             async_add_executor_job=asyncio.to_thread,
             http=SimpleNamespace(async_register_static_paths=AsyncMock()),
             config_entries=SimpleNamespace(
@@ -106,7 +110,8 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await finanzplaner.async_setup_entry(hass, entry))
             self.assertIsNot(hass.data[DOMAIN][entry.entry_id], coordinator)
             update = entry.add_update_listener.call_args.args[0]
-            entry.async_on_unload.assert_called_with(entry.add_update_listener.return_value)
+            entry.async_on_unload.assert_any_call(entry.add_update_listener.return_value)
+            entry.async_on_unload.assert_any_call(hass.bus.async_listen.return_value)
             entry.options = {CONF_ALLOWED_USER_IDS: ["selected-user"]}
             await update(hass, entry)
             entry.options = {CONF_ALLOWED_USER_IDS: []}

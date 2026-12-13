@@ -8,6 +8,26 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.24.1] – 2026-12-13
+
+### Seitenleiste
+
+- Der Finanzplaner blendet seinen Menüpunkt für Benutzer ohne Freigabe aus,
+  wenn Home Assistant die Seitenleiste pro Benutzerkonto speichert. Änderungen
+  an Freigaben und Benutzerrollen werden automatisch übernommen.
+- Persönlich ausgeblendete Einträge bleiben verborgen. Die Sensoren und die
+  Berechtigungsprüfung für Finanzdaten bleiben unverändert.
+- Auf älteren HA-Versionen mit browserlokaler Seitenleiste, etwa 2024.7.0,
+  kann der Menüpunkt sichtbar bleiben. Ebenso lässt er sich über die
+  persönliche Seitenleiste wieder einblenden. Ohne Freigabe bleibt der
+  Zugriff auf die Finanzdaten gesperrt.
+
+### Update
+
+- Starte Home Assistant nach der Installation des Updates neu. Bestehende
+  Freigaben bleiben erhalten. Spätere Änderungen an den Freigaben wirken
+  ohne Neustart.
+
 ## [0.24.0] – 2026-12-13
 
 ### Zugriff auf den Finanzplaner

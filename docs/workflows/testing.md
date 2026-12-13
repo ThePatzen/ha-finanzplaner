@@ -41,7 +41,8 @@ Der Test startet Home Assistant mit einem leeren temporären Verzeichnis auf
 des Zugriffs, alle Finanz-API-Routen, den Service und die Sichtbarkeit aller
 14 Entitäten für gesperrte Benutzer. Er prüft außerdem die Panel-Dateien,
 zweimaliges Neuladen und Entladen.
-Die neuere Umgebung prüft zusätzlich die lokale Paketerkennung mit dem
+Die neuere Umgebung prüft zusätzlich die Seitenleiste bei Freigabe, Entzug,
+Benutzeranlage und Rollenwechsel sowie die lokale Paketerkennung mit dem
 Marketplace-Code dieser Version. Der Test lädt keine Daten von GitHub und
 greift auf keine bestehende Home-Assistant-Installation zu.
 

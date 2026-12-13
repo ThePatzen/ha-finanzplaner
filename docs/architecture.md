@@ -15,6 +15,14 @@ gehören zum Konfigurationseintrag. Beim erfolgreichen Entladen werden sie
 entfernt und beim Neuladen neu angelegt. Nach einem Paketupdate ist ein
 Neustart erforderlich, damit die neue Version geladen wird.
 
+Bei zusätzlichen Freigaben synchronisiert `sidebar.py` den Finanzplaner-Eintrag
+über den internen `UserStore` des HA-Frontends. Die Integration passt nur
+`sidebar.hiddenPanels` an und markiert automatisch ausgeblendete Einträge mit
+`finanzplaner_auto_hidden`. Speichert ein Benutzer seine Seitenleiste selbst,
+gilt die neue persönliche Auswahl. Ältere Frontends mit rein lokaler
+Seitenleiste nutzen weiterhin den globalen Admin-Filter. Die Zugriffskontrolle
+in `access.py` ist unabhängig von der Seitenleiste.
+
 ## 2. Verzeichnisübersicht
 
 - `custom_components/finanzplaner/`: Integration, Backend, API, Speicher, Importe, Sensoren und Services
