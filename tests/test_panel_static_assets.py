@@ -2,6 +2,7 @@
 
 import json
 import re
+import struct
 from pathlib import Path
 from urllib.parse import urljoin
 import unittest
@@ -12,6 +13,14 @@ from custom_components.finanzplaner import const
 class PanelStaticAssetsTest(unittest.TestCase):
     """Ensure browser module caches cannot retain a prior panel release."""
 
+    def test_marketplace_brand_icon_sizes(self) -> None:
+        brand = Path(__file__).parents[1] / "custom_components" / "finanzplaner" / "brand"
+        for filename, size in (("icon.png", 256), ("icon@2x.png", 512)):
+            with self.subTest(filename=filename):
+                header = (brand / filename).read_bytes()[:24]
+                self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II", header[16:24]), (size, size))
+
     def test_panel_and_relative_modules_use_the_same_release_namespace(self) -> None:
         manifest_path = (
             Path(__file__).parents[1]
@@ -20,7 +29,8 @@ class PanelStaticAssetsTest(unittest.TestCase):
             / "manifest.json"
         )
         version = json.loads(manifest_path.read_text(encoding="utf-8"))["version"]
-        self.assertEqual(version, "0.21.0")
+        changelog = (Path(__file__).parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(version, re.findall(r"^## \[([^\]]+)\]", changelog, re.MULTILINE)[0])
         build_path = getattr(
             const, "panel_static_path", lambda _version: "/api/finanzplaner/static"
         )(version)

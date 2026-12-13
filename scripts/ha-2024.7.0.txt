@@ -1,0 +1,5 @@
+homeassistant==2024.7.0
+home-assistant-frontend==20240703.0
+Pillow==10.3.0
+# ACME in this HA release uses josepy.ComparableX509, removed in 2.0.
+josepy==1.15.0

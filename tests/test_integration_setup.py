@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components import finanzplaner
 from custom_components.finanzplaner.const import DOMAIN, PLATFORMS
@@ -42,6 +42,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         panel_calls = []
         frontend = ModuleType("homeassistant.components.frontend")
         frontend.async_register_built_in_panel = lambda hass, **kwargs: panel_calls.append(kwargs)
+        frontend.async_remove_panel = Mock()
         components = ModuleType("homeassistant.components")
         components.frontend = frontend
         http = ModuleType("homeassistant.components.http")
@@ -54,6 +55,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         storage_module.FinanceStore = FakeStore
         services_module = ModuleType("custom_components.finanzplaner.services")
         services_module.async_setup_services = AsyncMock()
+        services_module.async_unload_services = AsyncMock()
         modules = {
             "homeassistant": ModuleType("homeassistant"),
             "homeassistant.components": components,
@@ -67,16 +69,45 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             data={DOMAIN: {}},
             async_add_executor_job=asyncio.to_thread,
             http=SimpleNamespace(async_register_static_paths=AsyncMock()),
-            config_entries=SimpleNamespace(async_forward_entry_setups=AsyncMock()),
+            config_entries=SimpleNamespace(
+                async_forward_entry_setups=AsyncMock(),
+                async_unload_platforms=AsyncMock(side_effect=[False, True]),
+            ),
         )
         entry = SimpleNamespace(entry_id="test-entry", data={})
 
         with patch.dict(sys.modules, modules), patch.object(Path, "read_text", guarded_read_text):
             self.assertTrue(await finanzplaner.async_setup_entry(hass, entry))
+            hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(entry, PLATFORMS)
+            coordinator = hass.data[DOMAIN][entry.entry_id]
+
+            self.assertFalse(await finanzplaner.async_unload_entry(hass, entry))
+            self.assertIs(hass.data[DOMAIN][entry.entry_id], coordinator)
+            frontend.async_remove_panel.assert_not_called()
+            services_module.async_unload_services.assert_not_awaited()
+
+            self.assertTrue(await finanzplaner.async_unload_entry(hass, entry))
+            self.assertNotIn(entry.entry_id, hass.data[DOMAIN])
+            frontend.async_remove_panel.assert_called_once_with(hass, DOMAIN)
+            services_module.async_unload_services.assert_awaited_once_with(hass)
+
+            forward = hass.config_entries.async_forward_entry_setups
+            forward.side_effect = RuntimeError("Platform setup failed")
+            with self.assertRaisesRegex(RuntimeError, "Platform setup failed"):
+                await finanzplaner.async_setup_entry(hass, entry)
+            self.assertNotIn(entry.entry_id, hass.data[DOMAIN])
+            self.assertEqual(frontend.async_remove_panel.call_count, 2)
+            self.assertEqual(services_module.async_unload_services.await_count, 2)
+
+            forward.side_effect = None
+            self.assertTrue(await finanzplaner.async_setup_entry(hass, entry))
+            self.assertIsNot(hass.data[DOMAIN][entry.entry_id], coordinator)
 
         self.assertEqual(manifest_reads, [manifest_path])
-        self.assertIn(entry.entry_id, hass.data[DOMAIN])
-        hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(entry, PLATFORMS)
+        hass.http.async_register_static_paths.assert_awaited_once()
+        self.assertEqual(len(panel_calls), 3)
+        self.assertEqual(panel_calls[0], panel_calls[-1])
+        self.assertEqual(services_module.async_setup_services.await_count, 3)
         static_paths = hass.http.async_register_static_paths.call_args.args[0]
         self.assertEqual(static_paths[0].url_path, f"/api/finanzplaner/static/{version}")
         self.assertEqual(static_paths[0].path, str(manifest_path.parent / "frontend"))

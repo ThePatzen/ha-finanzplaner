@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Python-basierte Home-Assistant-Custom-Integration mit einer nativen, in Home Assistant eingebetteten Finanzoberfläche. Die Integration wird über HACS verteilt. Ein separates Frontend-Framework ist nicht festgelegt.
+Python-basierte Home-Assistant-Custom-Integration mit einer nativen, in Home Assistant eingebetteten Finanzoberfläche. Die Integration wird über den Home Assistant Marketplace und auf älteren Installationen über HACS verteilt. Ein separates Frontend-Framework ist nicht festgelegt.
 
 ## Users
 
@@ -26,7 +26,7 @@ Der Finanzplaner verbindet die strukturierte Planung wiederkehrender Zahlungen m
 
 ## Operating Context
 
-Die Anwendung läuft in einer privaten Home-Assistant-Installation und wird über HACS installiert und aktualisiert. Nutzer pflegen Planposten, Konten und bestätigte Buchungsaufteilungen in der Finanzansicht und laden exportierte Bankdateien bewusst zur Verarbeitung hoch.
+Die Anwendung läuft in einer privaten Home-Assistant-Installation und wird über Marketplace oder HACS installiert und aktualisiert. Nutzer pflegen Planposten, Konten und bestätigte Buchungsaufteilungen in der Finanzansicht und laden exportierte Bankdateien bewusst zur Verarbeitung hoch.
 
 Die bestehende Excel-Datei dient als fachliche Referenz und als Quelle für eine einmalige Migration. Sie enthält Einnahmen, Ausgaben, Rücklagen, Urlaubsgeld und projektbezogene Kostenverrechnung für EMX. Bereiche wie „Hunde“ und Projekte wie „PV-Anlage“ gehören zum fachlichen Modell.
 
@@ -101,7 +101,7 @@ Weitere Produktfähigkeiten und Leitplanken:
 - Monats-, Jahres- und Cashflow-Auswertungen
 - Kennzahlen als Home-Assistant-Sensoren
 - Sensoren für Plan-/Ist-Restbetrag, geplante Einnahmen, Ausgaben und Rücklagen, Prognose, ungeklärten Betrag, Haushaltssaldo, nächste größere Zahlung, ungeklärte Buchungen und nächsten Futterkauf
-- Installation und Updates über HACS
+- Installation und Updates über Marketplace ab Home Assistant 2026.11 oder über HACS auf älteren Installationen
 - EUR als erste Währung
 - lokale Verarbeitung ohne Bankzugangsdaten
 - Nur eindeutige, gültige Regeltreffer mit höchster Priorität werden beim Import oder auf ausdrückliche Anforderung automatisch übernommen. Konflikte, ungültige Treffer und fehlende Treffer bleiben in der Prüfliste.

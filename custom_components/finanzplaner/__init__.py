@@ -14,6 +14,8 @@ from .const import (
     panel_static_path,
 )
 
+_STATIC_URL_KEY = f"{DOMAIN}_static_url"
+
 
 def _integration_version() -> str:
     """Read the release version used to isolate frontend module caches."""
@@ -121,15 +123,17 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
     await store.async_load()
     coordinator = FinanzplanerCoordinator(hass, store)
     await coordinator.async_config_entry_first_refresh()
-    hass.data[DOMAIN][entry.entry_id] = coordinator
-    await async_setup_services(hass, entry.entry_id)
 
-    static_dir = Path(__file__).parent / "frontend"
-    version = await hass.async_add_executor_job(_integration_version)
-    static_url = panel_static_path(version)
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(static_url, str(static_dir), False)]
-    )
+    # HTTP routes live for the lifetime of the HA instance, panels for one entry.
+    if _STATIC_URL_KEY not in hass.data:
+        static_dir = Path(__file__).parent / "frontend"
+        version = await hass.async_add_executor_job(_integration_version)
+        static_url = panel_static_path(version)
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(static_url, str(static_dir), False)]
+        )
+        hass.data[_STATIC_URL_KEY] = static_url
+    static_url = hass.data[_STATIC_URL_KEY]
     frontend.async_register_built_in_panel(
         hass,
         component_name="custom",
@@ -144,8 +148,26 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
             }
         },
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+    try:
+        await async_setup_services(hass, entry.entry_id)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await _async_cleanup_entry(hass, entry)
+        raise
     return True
+
+
+async def _async_cleanup_entry(hass: Any, entry: Any) -> None:
+    """Release entry resources after a failed setup or successful unload."""
+
+    from homeassistant.components import frontend
+
+    from .services import async_unload_services
+
+    frontend.async_remove_panel(hass, DOMAIN)
+    await async_unload_services(hass)
+    hass.data[DOMAIN].pop(entry.entry_id, None)
 
 
 async def async_unload_entry(hass: Any, entry: Any) -> bool:
@@ -153,8 +175,5 @@ async def async_unload_entry(hass: Any, entry: Any) -> bool:
 
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        from .services import async_unload_services
-
-        await async_unload_services(hass)
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        await _async_cleanup_entry(hass, entry)
     return unloaded

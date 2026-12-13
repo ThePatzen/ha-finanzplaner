@@ -3,9 +3,17 @@
 ## 1. Runtime- und Distributionsgrenze
 
 Finanzplaner ist eine Python-basierte Home-Assistant-Custom-Integration. Die
-Verteilung erfolgt über HACS. Die Integration persistiert Daten lokal in Home
+Verteilung erfolgt über Marketplace oder HACS. Die Integration persistiert Daten lokal in Home
 Assistant und liefert ein natives eingebettetes Panel mit HTML, CSS und
 clientseitigem JavaScript aus.
+
+Die Integration benötigt `frontend` und `http`. Seit Home Assistant 2024.7
+steht die asynchrone Registrierung der Panel-Dateien zur Verfügung. Die
+HTTP-Views und der versionsgebundene statische Pfad bleiben während der
+Laufzeit von Home Assistant registriert. Panel, Service und Coordinator
+gehören zum Konfigurationseintrag. Beim erfolgreichen Entladen werden sie
+entfernt und beim Neuladen neu angelegt. Nach einem Paketupdate ist ein
+Neustart erforderlich, damit die neue Version geladen wird.
 
 ## 2. Verzeichnisübersicht
 

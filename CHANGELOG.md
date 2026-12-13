@@ -8,6 +8,22 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.22.0] – 2026-12-13
+
+### Home Assistant Marketplace
+
+- Die [Installationsanleitung](https://github.com/ThePatzen/ha-finanzplaner#installation) enthält Direktlinks für Marketplace, HACS und die Einrichtung in Home Assistant.
+- Finanzplaner ist als lokal berechnender Dienst in der Kategorie Finanzen beschrieben. Das Integrationssymbol liegt in zwei Auflösungen vor.
+- **Mindestversion ist Home Assistant 2024.7.0.** Älteren Versionen fehlt die für das Panel benötigte HTTP-Schnittstelle. Sichere Home Assistant vor dem Update und starte es danach neu.
+
+### Behoben
+
+- Nach einem Neuladen erscheint das Panel wieder in der Seitenleiste. Die Integration registriert den statischen Pfad einmal pro Home-Assistant-Instanz und entfernt das Panel beim Entladen.
+
+### Qualitätssicherung
+
+- HACS, Hassfest und Tests mit echtem Home Assistant prüfen die Integration einschließlich Einrichtung, Panel-Dateien und wiederholtem Neuladen.
+
 ## [0.21.0] – 2026-12-13
 
 ### Neu

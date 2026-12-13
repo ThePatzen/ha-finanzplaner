@@ -1,68 +1,76 @@
 # Finanzplaner für Home Assistant
 
-Lokaler Finanzplan für gemeinsame Haushalte — mit Planwerten, Prognose, echten Bankbuchungen und nachvollziehbaren Zuordnungen.
+Plane Einnahmen, Ausgaben und Rücklagen für deinen Haushalt. Vergleiche die
+Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
+fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
+Onlinebanking-Zugang.
+
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.22.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
-## Aktueller Stand
+## Installation
 
-Version 0.21.0 ergänzt die Betragshistorie für Planposten und den
-[Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen). Unter „Planen“ findest du
-außerdem die Liquiditätsvorschau, Sparziele und Jahresszenarien.
+Du brauchst ein Administratorkonto und mindestens **Home Assistant 2024.7.0**.
+Für den laufenden Betrieb empfehlen wir eine aktuelle stabile Version.
+Finanzplaner ist eine Community-Integration. Du kannst sie direkt aus diesem
+Repository installieren.
 
-Beim ersten Start nach dem Update stellt Finanzplaner den lokalen Speicher
-automatisch auf Version 3 um. Sichere Home Assistant vor dem Update.
+### Home Assistant ab 2026.11
 
-- HACS-fähige Custom Integration mit Config Flow
-- native Home-Assistant-Seitenleiste mit schneller Monatsübersicht
-- acht Hauptbereiche mit Buchungen, Planung, Haushalt, Kalender, Futter, Aufgaben und Energie
-- Plan · Prognose · Ist und offene Buchungen als zentrale Sicht
-- Home-Assistant-`person.*`-Entitäten als Personenquelle
-- MT940- und CAMT.053-Upload mit Duplikatfingerprint
-- automatische Kontoerkennung aus CAMT.053-IBAN beziehungsweise MT940-Kontoangabe
-- Kontenpflege mit Anzeigename, mehreren Kontoinhabern und Archivstatus
-- Excel-Vorlage als prüfbare Vorschau mit Auswahl und Zuordnungsänderungen
-- eigene Planposten-Ansicht zum Anlegen, Bearbeiten und Archivieren von Einnahmen, Ausgaben und Rücklagen
-- eigene Tierprofile mit optionalem Tier-Typ und historischer Snapshot-Zuordnung
-- Futterprofile je Tier mit Kaufkosten, Verbrauchsintervall und nächster Kaufprognose
-- Stammdatenverwaltung für Kategorien, Bereiche und Projekte mit stabilen IDs und Namens-Snapshots
-- Kategorien können optional eine Unterkategorie-Ebene wie „Shopping“ → „Amazon“ und „Zalando“ enthalten
-- Unterkategorien dürfen unter verschiedenen Hauptkategorien denselben Namen tragen und werden als vollständiger Pfad angezeigt, zum Beispiel „Haus → Gebühren“ und „Bank → Gebühren“
-- breite Verwaltungsansichten mit ausgenutzter Inhaltsbreite und konsistenter Button-Ausrichtung
-- tabellarische Übersichten für alle Verwaltungsbereiche mit nachgelagerter Editieransicht
-- automationstauglicher HA-Status `Futterkauf fällig` und Service zum Bestätigen eines Kaufs
-- wiederkehrende und einmalige Planungen mit Betrag, Rhythmus, Fälligkeit und Gültigkeitszeitraum
-- centgenaue, bestätigungspflichtige Aufteilungen auf Personen oder `Haushalt`
-- gemeinsame Zuordnungen wie `Haushalt` mit dem Bereich `Hunde`
-- Regelverwaltung mit Konto-, Zahlungsempfänger- und optionalem Verwendungszweck-Matching
-- getrennte Anzeige von CAMT-Absender und Zahlungsempfänger in Buchungen, Prüfliste und Buchungsdetails
-- interne CAMT-Überweisungen zeigen bei passender Kontoreferenz beide konfigurierten Konten richtungsrichtig an
-- priorisierte Regelübernahmen nur bei eindeutigen Treffern, mit sichtbarer Zuordnungsquelle und Rückgängig-Funktion
-- aktive Regelkonflikte gleicher Priorität werden in der Regelliste mit ihren Konfliktpartnern angezeigt
-- Prüfliste mit erneutem Regel-Lauf sowie separate Ansicht für sämtliche übernommene Buchungen
-- Buchungshistorie und Übernahmesicht mit gemeinsamen Filtern, blätterbarer Seitennavigation und pro Benutzer gespeicherter Seitengröße inklusive „Alle“
-- Importhistorie mit löschbaren Historieneinträgen; die zugehörigen Buchungen und Planposten bleiben erhalten
-- Übernommene Buchungsdetails zeigen fehlende Absender und Zahlungsempfänger bei auflösbaren internen Konten; die unveränderten Quelldaten bleiben gespeichert
-- Buchungen lassen sich in der Prüfliste und der Übernahmesicht per Checkbox einzeln oder vollständig auswählen und dauerhaft löschen
-- Budget-Ist-Vergleich für Bereiche, Kategorien und Projekte mit Inline-Details zu Planposten und Buchungen
-- Der Kategorievergleich kann zwischen vollständiger Struktur und einer Zusammenfassung gleicher Unterkategorienamen umgeschaltet werden; die Detailansicht zeigt dabei weiterhin die Quellpfade.
-- erkannte Konten in ungeklärten Buchungen mit Kontonamen und maskierter Referenz
-- lokale Versionierung über Home Assistants persistenten Store
-- ausgewählte Übersichtswerte als HA-Sensoren
+[![Repository im Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ThePatzen&repository=ha-finanzplaner&category=integration)
 
-Die Integration zeigt bei einem leeren Workspace klar markierte synthetische Demo-Daten. Private Konten, Bankdateien und die ursprüngliche Excel-Datei gehören nicht in dieses öffentliche Repository.
+1. Öffne **Einstellungen → Marketplace**. Bestätige beim ersten Aufruf den
+   Hinweis zu Community-Inhalten. Verbinde GitHub, wenn du dazu aufgefordert wirst.
+2. Wähle **Über Link hinzufügen** und gib `https://github.com/ThePatzen/ha-finanzplaner`
+   ein. Falls nach dem Typ gefragt wird, wähle **Integration**.
+3. Öffne **Finanzplaner** und wähle **Installieren**. Starte Home Assistant
+   neu, wenn es dich dazu auffordert. Fahre mit der Einrichtung fort.
 
-## Installation über HACS
+Weitere Hinweise findest du in der [Marketplace-Anleitung](https://www.home-assistant.io/integrations/marketplace/).
+
+### Ältere Installationen mit HACS
 
 [![Repository in HACS öffnen](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ThePatzen&repository=ha-finanzplaner&category=integration)
 
-1. HACS → Integrationen → Drei-Punkte-Menü → Benutzerdefiniertes Repository.
-2. `https://github.com/ThePatzen/ha-finanzplaner` als Integration hinzufügen.
-3. Finanzplaner installieren und Home Assistant neu starten.
-4. Einstellungen → Geräte & Dienste → Integration hinzufügen → Finanzplaner.
-5. Einen gemeinsamen Haushaltsnamen vergeben.
+Öffne in HACS das Drei-Punkte-Menü und wähle **Benutzerdefinierte Repositorys**.
+Füge `https://github.com/ThePatzen/ha-finanzplaner` als **Integration** hinzu,
+lade **Finanzplaner** herunter und starte Home Assistant neu.
 
-Danach erscheint Finanzplaner in der Home-Assistant-Seitenleiste. MT940- und CAMT.053-Dateien werden bewusst manuell in der Prüfliste hochgeladen; die unveränderten Bank-Uploads werden pro Datei lokal aufbewahrt und können später aus ausgewählten Buchungen exportiert werden.
+### Haushalt einrichten
+
+[![Finanzplaner einrichten](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=finanzplaner)
+
+Falls der Dialog noch nicht offen ist, wähle **Einstellungen → Geräte & Dienste →
+Integration hinzufügen → Finanzplaner**. Vergib einen Haushaltsnamen.
+Pro Home-Assistant-Instanz ist ein gemeinsamer Haushalt möglich.
+
+Öffne **Finanzplaner** in der Seitenleiste. Die leere Übersicht zeigt
+gekennzeichnete Demo-Daten. Lege unter **Planen** den ersten Planposten an
+oder lade unter **Buchungen prüfen** eine MT940- oder CAMT.053-Datei hoch.
+Personen übernimmt Finanzplaner aus Home Assistant (`person.*`).
+
+### Zugriff und Datenschutz
+
+**Angemeldete Home-Assistant-Benutzer können die gemeinsamen Finanzdaten
+einsehen und bearbeiten.** Es gibt keine getrennten Berechtigungen pro Konto
+oder Person. Prüfe vor dem ersten Import, wer Zugang zu deiner Instanz hat.
+
+Bankdateien bleiben im lokalen Speicher von Home Assistant und lassen sich
+über ausgewählte Buchungen im Original exportieren. Behandle diese Exporte,
+Regeldateien und Backups vertraulich. Teile bei [Fehlerberichten](https://github.com/ThePatzen/ha-finanzplaner/issues)
+nur anonymisierte Beispiele. Die Excel-Originaldatei wird nach der Vorschau
+nicht gespeichert.
+
+### Aktualisieren und entfernen
+
+- **Update** – Erstelle zuerst ein Backup. Installiere die neue Version über
+  Marketplace oder HACS und starte Home Assistant neu. Beim Wechsel von einer
+  Version vor 0.21.0 wird der Speicher automatisch auf Version 3 umgestellt.
+- **Entfernen** – Lösche zuerst den Eintrag unter **Einstellungen → Geräte &
+  Dienste → Finanzplaner**. Deinstalliere danach das Paket über Marketplace
+  oder HACS und starte Home Assistant neu. Die lokal gespeicherten
+  Haushaltsdaten bleiben dabei erhalten.
 
 ## Planposten verwalten
 
@@ -128,8 +136,10 @@ mit Termin bis einschließlich heute plus sieben Tage, einschließlich
 meldet bestätigte Ausgaben über dem positiven Monatsbudget für Ausgaben.
 Verknüpfte Rücklagen zählen dabei separat.
 
+[![Vorlage in Home Assistant importieren](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FThePatzen%2Fha-finanzplaner%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Ffinanzplaner%2Fwarnung.yaml)
+
 Die [Automationsvorlage](blueprints/automation/finanzplaner/warnung.yaml)
-kann für jedes Warnsignal einzeln verwendet werden. Wähle eine Aktion und
+wird separat importiert. Erstelle für jedes Warnsignal eine eigene Automation. Wähle eine Aktion und
 eine Uhrzeit. Die Automation reagiert beim Wechsel von aus auf ein und
 wiederholt die Aktion täglich, solange das Signal aktiv ist. Die Integration
 selbst verschickt keine Nachrichten.
@@ -232,23 +242,27 @@ Die Arbeitsblätter `Einnahmen`, `Ausgaben` und `Sparen  und Rücklagen` werden 
 
 Ein Konto kann mehreren Personen gehören. Das beschreibt die Zahlungsquelle, nicht automatisch die fachliche Zuordnung. Jede Buchung kann auf eine oder mehrere Personen oder `Haushalt` verteilt und je Aufteilungszeile mit dem gemeinsamen Bereich `Hunde`, Kategorien und Projekten ergänzt werden. Gehalt wird als `Einnahmen / Erwerbseinkommen / Gehalt` geführt; PV-Erlöse als `Einnahmen / Energieerlöse / PV-Erlöse` im Projekt `PV-Anlage`.
 
-## Entwicklung
-
-```bash
-python3 -m unittest discover -s tests -v
-node --test custom_components/finanzplaner/frontend/panel-utils.test.mjs
-node --check custom_components/finanzplaner/frontend/panel.js
-python3 -m compileall -q custom_components
-```
+## Panel und Sensoren
 
 Der Markenlink `Home Assistant` führt aus dem Panel zurück zur normalen Home-Assistant-Oberfläche und berücksichtigt auch Installationen unter einem URL-Unterpfad.
 
 Die Integration stellt unter anderem die Sensoren `Geplanter Restbetrag`, `Tatsächlicher Restbetrag`, `Geplante Einnahmen`, `Geplante Ausgaben`, `Geplante Rücklagen`, `Prognose`, `Ungeklärter Betrag`, `Haushaltssaldo`, `Nächste größere Zahlung`, `Ungeklärte Buchungen` und `Nächster Futterkauf` bereit.
 
+## Entwicklung
+
+```bash
+scripts/check-fast
+scripts/test-file tests/test_integration_setup.py
+scripts/check-full
+```
+
+Der [Prüfworkflow](docs/workflows/testing.md) beschreibt die Tests mit echtem
+Home Assistant. [Validate](https://github.com/ThePatzen/ha-finanzplaner/actions/workflows/validate.yml)
+prüft zusätzlich die Paketstruktur mit HACS und Hassfest.
+
 ## Versionierung
 
-Die Versionsnummer steht in `custom_components/finanzplaner/manifest.json` und folgt
-Semantic Versioning. Für einen HACS-Release werden Manifest, [CHANGELOG.md](CHANGELOG.md)
-und ein Git-Tag im Format `vMAJOR.MINOR.PATCH` gemeinsam aktualisiert.
-
-Die Designspezifikation liegt unter `docs/superpowers/specs/2026-09-14-ha-finanzplaner-design.md`.
+Der [Releaseworkflow](docs/workflows/release.md) hält die Version in
+`custom_components/finanzplaner/manifest.json`, [CHANGELOG.md](CHANGELOG.md)
+und Git-Tag `vMAJOR.MINOR.PATCH` synchron. Die [Architektur](docs/architecture.md)
+beschreibt das Zusammenspiel von Panel, API und lokalem Speicher.
