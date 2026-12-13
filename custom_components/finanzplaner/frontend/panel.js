@@ -260,7 +260,7 @@ const styles = `
   .month-label { min-inline-size: 8.75rem; display: flex; align-items: center; justify-content: center; gap: 0.35rem; color: var(--fp-ink); font-size: 0.92rem; font-weight: 700; }
   .review-pill { min-block-size: 2.65rem; display: flex; align-items: center; gap: 0.55rem; padding: 0.25rem 0.45rem 0.25rem 0.75rem; border: 1px solid var(--fp-navy); border-radius: 0.55rem; color: var(--fp-paper); background: var(--fp-navy); font-weight: 700; }
   .review-pill:hover { background: var(--fp-navy-deep); }
-  .review-pill .count { min-inline-size: 1.85rem; min-block-size: 1.85rem; display: grid; place-items: center; color: var(--fp-navy); background: var(--fp-amber); border-radius: 50%; font-family: var(--fp-data); font-size: 0.9rem; }
+  .review-pill .count { flex: none; min-inline-size: 1.85rem; min-block-size: 1.85rem; padding-inline: 0.35rem; display: grid; place-items: center; color: var(--fp-navy); background: var(--fp-amber); border-radius: 1rem; font-family: var(--fp-data); font-size: 0.9rem; }
 
   .hero { padding: 1.45rem 0 1.15rem; }
   .report-switcher { inline-size: fit-content; display: inline-flex; align-items: center; gap: 0.2rem; margin-block-end: 0.95rem; padding: 0.25rem; border: 1px solid var(--fp-line); border-radius: 0.7rem; color: var(--fp-muted); background: rgb(255 254 249 / 0.86); box-shadow: 0 0.25rem 0.8rem rgb(23 40 62 / 0.06); }
@@ -862,9 +862,9 @@ const styles = `
     .rail-footer { display: none; }
     .main { padding-inline: 0.85rem; }
     .toolbar { min-block-size: auto; align-items: flex-start; flex-direction: column; padding-block: 0.8rem; }
-    .toolbar-actions { inline-size: 100%; justify-content: space-between; }
-    .month-label { min-inline-size: 7.5rem; }
-    .review-pill { margin-inline-start: auto; }
+    .toolbar-actions { inline-size: 100%; flex-wrap: wrap; }
+    .toolbar-actions .month-control, .review-pill { flex: 1 0 auto; justify-content: center; }
+    .month-label { min-inline-size: 7.5rem; flex: 1; }
     .heading-line h2 { font-size: 2rem; }
     .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; }
     .metric { padding-inline: 0.6rem; }
@@ -978,8 +978,8 @@ const fallbackOverview = {
   forecast: 3710,
   actual: 3285.4,
   variance: -490,
-  unresolved_count: 6,
-  unresolved_total: -278.64,
+  unresolved_bookings: 0,
+  unresolved_total: 0,
   household: demoHousehold,
   areas: [
     { name: "Haushalt", value: -120.5, actual: -120.5, plan: -150 },
@@ -1004,7 +1004,7 @@ const fallbackOverview = {
     today_label: "17. Sep.",
     today_index: 8,
   },
-  last_unresolved: { date: "2026-09-16", purpose: "Haushaltsbedarf", amount: -43.2 },
+  last_unresolved: null,
 };
 
 
@@ -1121,6 +1121,10 @@ function trendTable(trend = fallbackOverview.trend) {
   return `<table class="visually-hidden"><caption>Monatsverlauf in Euro</caption><thead><tr><th scope="col">Reihe</th><th scope="col">Werte</th></tr></thead><tbody>${rows.map(([name, values]) => `<tr><th scope="row">${name}</th><td>${values.map(formatEuro).join(", ")}</td></tr>`).join("")}</tbody></table>`;
 }
 
+function bookingFilters(status) {
+  return { q: "", from: "", to: "", status, account_id: "", target: "", category_id: "", area_id: "", project_id: "" };
+}
+
 function dataWithDefaults(data) {
   const liveData = data?.demo === false;
   const liveDefaults = {
@@ -1130,7 +1134,7 @@ function dataWithDefaults(data) {
     forecast: 0,
     actual: 0,
     variance: 0,
-    unresolved_count: 0,
+    unresolved_bookings: 0,
     unresolved_total: 0,
     household: { income: 0, expenses: 0, savings: 0, available: 0 },
     trend: { planned: [], forecast: [], actual: [], min_value: 0, max_value: 0, today_index: 0, today_label: "" },
@@ -1209,7 +1213,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._resolvedTotal = 0;
     this._bookingHistoryPage = { review: 0, resolved: 0 };
     this._bookingHistoryPageSize = { review: 25, resolved: 25 };
-    this._bookingHistoryFilters = { q: "", from: "", to: "", status: "", account_id: "", target: "", category_id: "", area_id: "", project_id: "" };
+    this._bookingHistoryFilters = bookingFilters("open");
     this._imports = [];
     this._importsLoading = false;
     this._importDeleting = false;
@@ -1631,8 +1635,13 @@ class FinanzplanerPanel extends HTMLElement {
   async _openReview() {
     if (!(await this._confirmDiscardUnsavedChanges())) return;
     if (this._bookingDetailRequest || this._bookingDetailTrigger) this._closeBookingDetails();
+    if (this._view === "overview" || this._view === "tasks") {
+      this._bookingHistoryFilters = bookingFilters("open");
+      this._bookingHistoryPage.review = 0;
+    } else if (this._bookingHistoryFilters.status === "resolved") {
+      this._bookingHistoryFilters.status = "open";
+    }
     this._view = "review";
-    this._bookingHistoryFilters.status = "open";
     this._message = "";
     this._selectedReviewBookings.clear();
     this._reviewLoading = true;
@@ -4500,7 +4509,7 @@ class FinanzplanerPanel extends HTMLElement {
     });
     this.shadowRoot.querySelector("[data-booking-filter-reset]")?.addEventListener("click", () => {
       const view = this._view === "resolved" ? "resolved" : "review";
-      this._bookingHistoryFilters = { q: "", from: "", to: "", status: view === "resolved" ? "resolved" : "open", account_id: "", target: "", category_id: "", area_id: "", project_id: "" };
+      this._bookingHistoryFilters = bookingFilters(view === "resolved" ? "resolved" : "open");
       this._bookingHistoryPage = { review: 0, resolved: 0 };
       if (view === "resolved") this._openResolvedBookings();
       else this._openReview();
@@ -4676,12 +4685,16 @@ class FinanzplanerPanel extends HTMLElement {
     </div>`;
   }
 
+  get _reviewCount() {
+    return Number(this._data.unresolved_bookings) || 0;
+  }
+
   _toolbarTemplate() {
     return `<header class="toolbar">
       <div class="product-lockup"><h1>Finanzplaner</h1><span class="demo-chip">${this._data.demo === false ? "LIVE" : "DEMO"}</span><p>Gemeinsam. Überblick. Handeln.</p></div>
       <div class="toolbar-actions">
         <div class="month-control" aria-label="Monat auswählen"><button type="button" data-action="previous-month" aria-label="Vorheriger Monat">${icon("chevronLeft", 20)}</button><span class="month-label">${monthLabel(this._month)} ${icon("calendarSmall", 16)}</span><button type="button" data-action="next-month" aria-label="Nächster Monat">${icon("chevronRight", 20)}</button></div>
-        <button class="review-pill" type="button" data-action="review">${icon("warning", 17)}<span>Buchungen prüfen</span><span class="count">${escapeHtml(this._data.unresolved_count)}</span></button>
+        <button class="review-pill" type="button" data-action="review">${icon("warning", 17)}<span>Buchungen prüfen</span><span class="count">${escapeHtml(this._reviewCount)}</span></button>
       </div>
     </header>`;
   }
@@ -4784,7 +4797,7 @@ class FinanzplanerPanel extends HTMLElement {
       </section>
       <div class="workspace">
         <section class="surface trend-card" data-reveal style="--reveal-order: 6" aria-labelledby="trend-heading"><div class="section-heading"><h3 id="trend-heading">Monatsverlauf</h3><p>Einnahmen und Ausgaben kumuliert · ${monthLabel(this._month)}</p></div><div class="chart-wrap">${chartMarkup(data.trend)}${trendTable(data.trend)}</div><div class="chart-legend" aria-hidden="true"><span class="legend-item"><i class="legend-line legend-line--plan"></i>Planung (kumuliert)</span><span class="legend-item"><i class="legend-line legend-line--forecast"></i>Prognose (kumuliert)</span><span class="legend-item"><i class="legend-line"></i>Ist (kumuliert)</span><span class="legend-item"><i class="legend-dot legend-dot--plan"></i>Geplante Zahlung</span><span class="legend-item"><i class="legend-dot"></i>Gebuchte Zahlung</span></div></section>
-        <aside class="surface review-card" data-reveal style="--reveal-order: 7" aria-labelledby="review-heading"><h3 class="review-heading" id="review-heading"><span class="warning-badge">${icon("warning", 18)}</span>Ungeklärte Buchungen</h3><p class="review-count">${escapeHtml(data.unresolved_count)}</p><p class="review-label">Buchungen in Prüfung</p><button class="review-action" type="button" data-action="review">Buchungen prüfen ${icon("arrowRight", 19)}</button><div class="review-amount"><p class="review-amount-label">Offener Betrag</p><p class="review-amount-value">${formatEuro(data.unresolved_total)}</p><p class="review-amount-note">Die zur Klärung nicht einberechneten Beträge.</p></div>${last ? `<div class="last-review">${icon("file", 19)}<span>Letzte ungeklärte Buchung<br><strong>${formatDate(last.date || last.booking_date)} · ${formatEuro(last.amount)}</strong></span></div>` : ""}</aside>
+        <aside class="surface review-card" data-reveal style="--reveal-order: 7" aria-labelledby="review-heading"><h3 class="review-heading" id="review-heading"><span class="warning-badge">${icon("warning", 18)}</span>Ungeklärte Buchungen</h3><p class="review-count">${escapeHtml(this._reviewCount)}</p><p class="review-label">Alle Monate inkl. Duplikate</p><button class="review-action" type="button" data-action="review">Buchungen prüfen ${icon("arrowRight", 19)}</button><div class="review-amount"><p class="review-amount-label">Offener Betrag im Monat</p><p class="review-amount-value">${formatEuro(data.unresolved_total)}</p><p class="review-amount-note">Nur ungeklärte Buchungen ohne Duplikate.</p></div>${last ? `<div class="last-review">${icon("file", 19)}<span>Letzte ungeklärte Buchung im Monat<br><strong>${formatDate(last.date || last.booking_date)} · ${formatEuro(last.amount)}</strong></span></div>` : ""}</aside>
       </div>
       ${this._reportTemplate()}
       ${this._comparisonTemplate(data)}
@@ -4823,13 +4836,13 @@ class FinanzplanerPanel extends HTMLElement {
     } else if (view === "energy" || view === "calendar") {
       body = this._planningTemplate(view);
     } else if (view === "tasks") {
-      const unresolvedCount = Number(data.unresolved_count) || 0;
+      const unresolvedCount = this._reviewCount;
       const feedForecast = Number(data.feed_forecast_total) || 0;
       body = `<div class="section-view-grid">
         ${metricCard("Offene Buchungen", escapeHtml(unresolvedCount), unresolvedCount ? "Prüfung erforderlich" : "Alles zugeordnet", unresolvedCount ? "negative" : "positive")}
         ${metricCard("Futterprognose", formatEuro(feedForecast), feedForecast ? "geplante Käufe im Monat" : "Keine Kaufprognose", feedForecast ? "negative" : "positive")}
         ${metricCard("Planabweichung", formatEuro(data.variance), "Prognose gegenüber Planung", data.variance < 0 ? "negative" : "positive")}
-        <section class="surface section-card section-card--wide" aria-labelledby="tasks-next-heading"><h3 id="tasks-next-heading">Als Nächstes</h3><p>Die wichtigsten offenen Schritte für den ausgewählten Monat.</p><div class="section-actions">${actionButton("review", unresolvedCount ? "Buchungen prüfen" : "Prüfliste öffnen", "arrowRight", unresolvedCount ? "accent" : "primary")}${actionButton("feed_profiles", "Futterplanung öffnen", "cart")}</div><div class="section-note">${icon(unresolvedCount ? "warning" : "check", 18)}<span>${unresolvedCount ? `${unresolvedCount} Buchungen warten auf Ziel, Bereich, Kategorie oder Projekt.` : "Aktuell sind keine ungeklärten Buchungen gemeldet."}</span></div></section>
+        <section class="surface section-card section-card--wide" aria-labelledby="tasks-next-heading"><h3 id="tasks-next-heading">Als Nächstes</h3><p>Die Prüfliste umfasst alle Monate und enthält auch Duplikate.</p><div class="section-actions">${actionButton("review", unresolvedCount ? "Buchungen prüfen" : "Prüfliste öffnen", "arrowRight", unresolvedCount ? "accent" : "primary")}${actionButton("feed_profiles", "Futterplanung öffnen", "cart")}</div><div class="section-note">${icon(unresolvedCount ? "warning" : "check", 18)}<span>${unresolvedCount ? `${unresolvedCount} ${unresolvedCount === 1 ? "Buchung wartet" : "Buchungen warten"} auf Prüfung.` : "Die Prüfliste ist leer."}</span></div></section>
         <section class="surface section-card" aria-labelledby="tasks-context-heading"><h3 id="tasks-context-heading">Kontext</h3><p>Nach dem Erledigen einer Aufgabe aktualisiert sich die Monatsübersicht automatisch.</p><div class="section-actions">${actionButton("overview", "Zur Übersicht", "chevronLeft")}</div></section>
       </div>`;
     } else if (view === "household") {

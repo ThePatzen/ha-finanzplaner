@@ -223,6 +223,8 @@ class FinanceSensorContractTests(unittest.TestCase):
                         "bookings": [
                             {"booking_date": "2026-09-03", "amount": 800, "status": "resolved"},
                             {"booking_date": "2026-09-04", "amount": -25, "status": "unresolved"},
+                            {"booking_date": "2026-08-31", "amount": -15, "status": "unresolved"},
+                            {"booking_date": "2026-09-03", "amount": 800, "status": "duplicate"},
                         ],
                     },
                     "2026-09", today=date(2026, 9, 1),
@@ -238,6 +240,8 @@ class FinanceSensorContractTests(unittest.TestCase):
         balance = module.FinanceSensor(coordinator, "entry", "household_balance", "", "€")
         payment = module.FinanceSensor(coordinator, "entry", "next_major_payment", "", "")
 
+        review = module.FinanceSensor(coordinator, "entry", "unresolved_bookings", "", "")
+        self.assertEqual(review.native_value, 3)
         self.assertEqual(income.native_value, 1200.0)
         self.assertEqual(expenses.native_value, 300.0)
         self.assertEqual(savings.native_value, 100.0)

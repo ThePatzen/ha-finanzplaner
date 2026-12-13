@@ -708,6 +708,36 @@ function ruleTestPanel() {
   return panel;
 }
 
+test("review badge, overview and tasks show the full queue when the month is clear", () => {
+  const panel = ruleTestPanel();
+  panel._data = { demo: false, unresolved_count: 0, unresolved_total: 0, unresolved_bookings: 7 };
+  assert.match(panel._toolbarTemplate(), /class="count">7</);
+  assert.match(panel._overviewTemplate(), /class="review-count">7</);
+  assert.match(panel._sectionOverviewTemplate("tasks"), /7 Buchungen/);
+  panel._data.unresolved_bookings = 0;
+  assert.match(panel._toolbarTemplate(), /class="count">0</);
+  assert.match(panel._sectionOverviewTemplate("tasks"), /Alles zugeordnet/);
+});
+
+test("entering review via a counter clears stale filters but keeps deliberate review filters", async () => {
+  for (const view of ["overview", "tasks"]) {
+    const panel = ruleTestPanel();
+    panel._view = view;
+    panel._bookingHistoryFilters.from = "2026-03-01";
+    panel._bookingHistoryFilters.status = "duplicate";
+    panel._bookingHistoryPage.review = 2;
+    panel._loadReviewData = async () => {};
+    panel._focusContent = () => {};
+    await panel._openReview();
+    assert.equal(panel._bookingHistoryFilters.from, "");
+    assert.equal(panel._bookingHistoryFilters.status, "open");
+    assert.equal(panel._bookingHistoryPage.review, 0);
+    panel._bookingHistoryFilters.status = "duplicate";
+    await panel._openReview();
+    assert.equal(panel._bookingHistoryFilters.status, "duplicate");
+  }
+});
+
 test("rule overview groups by account and sorts by matching priority then label", () => {
   const panel = ruleTestPanel();
   panel._accounts = [

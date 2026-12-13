@@ -8,6 +8,19 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.23.1] – 2026-12-13
+
+### Alle offenen Buchungen auf einen Blick
+
+- Der Button „Buchungen prüfen“, die Übersichtskarte, die Aufgaben und der Home-Assistant-Sensor `sensor.ungeklarte_buchungen` zählen alle offenen Buchungen über alle Monate. Dazu gehören auch Duplikate, die noch geprüft werden müssen.
+- Ein Klick auf den Zähler öffnet die vollständige Prüfliste auf der ersten Seite. Frühere Such- und Datumsfilter werden zurückgesetzt.
+- Der offene Eurobetrag bleibt auf den ausgewählten Monat beschränkt und enthält keine Duplikate.
+- Auf schmalen Bildschirmen rückt der Button bei Bedarf unter die Monatsauswahl, damit die Zahl vollständig sichtbar bleibt.
+
+### Update
+
+- Starte Home Assistant nach dem Update neu. Wenn du von v0.23.0 aktualisierst, bleibt das Speicherformat unverändert.
+
 ## [0.23.0] – 2026-12-13
 
 ### Buchungsregeln mit UND und ODER

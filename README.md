@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.23.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.23.1](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -65,8 +65,8 @@ nicht gespeichert.
 ### Aktualisieren und entfernen
 
 - **Update** – Erstelle zuerst ein Backup. Installiere die neue Version über
-  Marketplace oder HACS und starte Home Assistant neu. Beim ersten Start von
-  0.23.0 stellt Finanzplaner den lokalen Speicher automatisch auf Version 4 um.
+  Marketplace oder HACS und starte Home Assistant neu. Beim Update von einer
+  Version vor 0.23.0 stellt Finanzplaner den lokalen Speicher automatisch auf Version 4 um.
   Bestehende [Buchungsregeln](#buchungsregeln) werden als UND-Gruppen übernommen.
 - **Entfernen** – Lösche zuerst den Eintrag unter **Einstellungen → Geräte &
   Dienste → Finanzplaner**. Deinstalliere danach das Paket über Marketplace
@@ -179,6 +179,12 @@ Verschachtelung ist auf eine Ebene begrenzt; bestehende Kategorien bleiben
 automatisch Hauptkategorien.
 
 ## Konten und Bankimport
+
+Der Zähler bei **Buchungen prüfen** und der Sensor **Ungeklärte Buchungen**
+zählen die gesamte Prüfliste über alle Monate einschließlich Duplikaten.
+Über den Zähler öffnest du die erste Seite ohne zusätzliche Filter.
+Der **offene Betrag** bezieht sich auf den ausgewählten Monat und lässt
+Duplikate aus. Der Sensor **Ungeklärter Betrag** verwendet den aktuellen Monat.
 
 Beim Import einer CAMT.053- oder MT940-Datei erkennt Finanzplaner das verwendete Konto automatisch und verknüpft neue Buchungen mit diesem Konto. Eindeutige, gültige Regeltreffer mit höchster Priorität werden dabei automatisch übernommen; Konflikte und ungeklärte Treffer bleiben in `Buchungen prüfen`. Mehrere solche Buchungsdateien können auch gemeinsam als ZIP-Datei importiert werden; das Archiv wird vor dem Speichern vollständig geprüft und darf maximal 500 Dateien beziehungsweise 10 MB entpackte Daten enthalten. Damit lassen sich beispielsweise Jahresdaten von fünf Konten mit je zwölf Monatsdateien gemeinsam importieren. Vollständige IBANs bleiben ausschließlich im lokalen Speicher; die Oberfläche und API-Antworten zeigen nur maskierte Kontoangaben. Unbekannte Konten werden ohne automatische Zuordnung angelegt und können anschließend in der Ansicht `Konten` benannt, archiviert und mit mehreren Kontoinhabern gepflegt werden.
 

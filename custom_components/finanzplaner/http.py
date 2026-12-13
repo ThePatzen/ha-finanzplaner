@@ -31,6 +31,7 @@ from .core import (
     catalog_id_for_label,
     ensure_account,
     feed_profile_forecast,
+    matches_booking_history,
     normalize_account_reference,
     open_bookings,
     overview_breakdown,
@@ -1101,8 +1102,9 @@ def _demo_overview() -> dict[str, Any]:
         "forecast": 3710.00,
         "actual": 3285.40,
         "variance": -490.00,
-        "unresolved_count": 6,
-        "unresolved_total": -278.64,
+        "unresolved_bookings": 0,
+        "unresolved_count": 0,
+        "unresolved_total": 0,
         "planned_balance": 4200.00,
         "actual_balance": 3285.40,
         "areas": [
@@ -1127,11 +1129,7 @@ def _demo_overview() -> dict[str, Any]:
             "today_label": "17. Sep.",
             "today_index": 8,
         },
-        "last_unresolved": {
-            "date": "2026-09-16",
-            "purpose": "Haushaltsbedarf",
-            "amount": -43.20,
-        },
+        "last_unresolved": None,
     }
 
 
@@ -1205,7 +1203,7 @@ class PlanningView(HomeAssistantView):
 
 
 class OverviewView(HomeAssistantView):
-    """Return the current month's overview."""
+    """Return monthly values and the size of the full review queue."""
 
     url = "/api/finanzplaner/overview"
     name = "api:finanzplaner:overview"
@@ -1213,7 +1211,8 @@ class OverviewView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         coordinator = _coordinator(request.app["hass"])
-        data = coordinator.data if coordinator and coordinator.data else {}
+        # Read the same bookings as BookingHistoryView, even during a queued refresh.
+        data = coordinator.store.data if coordinator else {}
         try:
             category_grouping = _category_grouping(request)
         except ValueError as exc:
@@ -2619,20 +2618,10 @@ def _booking_matches(
     end = _strict_query_date(query.get("to"), "to")
     if start and end and start > end:
         raise web.HTTPBadRequest(text="Der Zeitraum ist ungültig.")
-    try:
-        booking_date = date.fromisoformat(str(booking.get("booking_date")))
-    except ValueError:
+    if not matches_booking_history(booking, status=query.get("status"), start=start, end=end):
         return False
-    if start and booking_date < start or end and booking_date > end:
+    if query.get("account_id") and booking.get("account_id") != query.get("account_id"):
         return False
-    for field in ("account_id", "status"):
-        value = query.get(field)
-        if value:
-            if field == "status" and value == "open":
-                if booking.get("status") == "resolved":
-                    return False
-            elif booking.get(field) != value:
-                return False
     search = str(query.get("q", "")).strip().casefold()
     account = accounts.get(booking.get("account_id")) if accounts else None
     searchable = ("purpose", "reference", "counterparty", "sender")

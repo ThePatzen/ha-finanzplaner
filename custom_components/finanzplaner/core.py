@@ -1761,6 +1761,23 @@ def is_actual(booking: dict) -> bool:
     return booking.get("status", "resolved") == "resolved" and not booking.get("transfer_id")
 
 
+def matches_booking_history(
+    booking: dict, *, status: str | None = None, start: date | None = None, end: date | None = None
+) -> bool:
+    """Share the review queue's date and status rules with the overview and sensor."""
+    if status == "open":
+        if booking.get("status") == "resolved":
+            return False
+    elif status and booking.get("status") != status:
+        return False
+    booking_date = _overview_booking_date(booking)
+    return (
+        booking_date is not None
+        and (start is None or booking_date >= start)
+        and (end is None or booking_date <= end)
+    )
+
+
 def open_bookings(data: dict, month: str) -> list[dict]:
     return [
         row for row in data.get("bookings", [])
@@ -1794,7 +1811,7 @@ def monthly_items(data: dict, month: str) -> list[dict]:
 
 
 def overview_values(data: dict, month: str, *, today: date | None = None) -> dict:
-    """Use the same monthly totals for the dashboard, reports and HA sensors."""
+    """Return monthly finances and the all-month review queue size."""
     start, end = _month_window(month)
     today = today or date.today()
     period = overview_period(data, start, end, today=today)
@@ -1819,7 +1836,10 @@ def overview_values(data: dict, month: str, *, today: date | None = None) -> dic
             if payment_candidates
             else None
         ),
-        "unresolved_bookings": period["unresolved_count"],
+        "unresolved_bookings": sum(
+            1 for booking in data.get("bookings", [])
+            if isinstance(booking, dict) and matches_booking_history(booking, status="open")
+        ),
     }
 
 

@@ -7,6 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from custom_components.finanzplaner.const import DOMAIN
+
 
 def _load_http_module():
     class HTTPError(Exception):
@@ -96,7 +98,7 @@ class States:
 
 class Hass:
     def __init__(self, coordinator):
-        self.data = {"finanzplaner": {"entry": coordinator}}
+        self.data = {DOMAIN: {"entry": coordinator}}
         self.states = States()
 
 
@@ -188,6 +190,30 @@ class BookingHistoryReportsTests(unittest.TestCase):
             [booking["id"] for booking in response["bookings"]],
             ["booking-3", "booking-4"],
         )
+
+    def test_overview_review_count_matches_all_open_rows_across_months(self):
+        self.coordinator.store.data["bookings"].append(
+            {"id": "invalid", "booking_date": "bad-date", "status": "unresolved", "amount": 1}
+        )
+        history = asyncio.run(self.http.BookingHistoryView().get(
+            Request(self.hass, {"status": "open", "limit": "1"})
+        ))
+        self.assertEqual(len(history["bookings"]), 1)
+        self.assertEqual(history["total"], 2)
+        for month, count, amount in (("2026-01", 0, 0), ("2026-02", 1, 5)):
+            with self.subTest(month=month):
+                overview = asyncio.run(self.http.OverviewView().get(
+                    Request(self.hass, {"month": month})
+                ))
+                self.assertEqual(overview["unresolved_bookings"], history["total"])
+                self.assertEqual(overview["unresolved_count"], count)
+                self.assertEqual(overview["unresolved_total"], amount)
+
+    def test_review_count_uses_live_store_even_before_coordinator_refresh(self):
+        self.coordinator.store.data = {"bookings": []}
+        overview = asyncio.run(self.http.OverviewView().get(Request(self.hass)))
+        self.assertTrue(overview["demo"])
+        self.assertEqual(overview["unresolved_bookings"], 0)
 
     def test_booking_history_q_searches_configured_account_labels(self):
         response = asyncio.run(self.http.BookingHistoryView().get(
