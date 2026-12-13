@@ -8,6 +8,26 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.24.0] – 2026-12-13
+
+### Zugriff auf den Finanzplaner
+
+- **Nach dem Update haben zunächst nur Home-Assistant-Administratoren Zugriff.**
+  Freigegebene Benutzer können alle gemeinsamen Finanzdaten ansehen, bearbeiten
+  und exportieren.
+- Panel, Finanzdaten-API und manuelle Aktionen prüfen die Freigabe. Bei zusätzlichen
+  Freigaben kann der Menüpunkt auch für gesperrte Benutzer sichtbar sein.
+- Alle 14 Sensoren bleiben für alle angemeldeten Benutzer sichtbar. Automationen
+  ohne Benutzerkontext laufen weiter.
+
+### Update und Benutzerfreigabe
+
+1. Starte Home Assistant nach der Installation des Updates neu.
+2. Öffne **Einstellungen → Geräte & Dienste → Finanzplaner → Konfigurieren**.
+3. Wähle die gewünschten Benutzer aus und speichere die Auswahl. Eine leere
+   Auswahl beschränkt den Zugriff auf Administratoren. Spätere Änderungen an
+   der Freigabe gelten ohne Neustart.
+
 ## [0.23.2] – 2026-12-13
 
 ### Absender und Zahlungsempfänger bei Gutschriften

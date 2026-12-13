@@ -7,6 +7,7 @@ PANEL_URL = DOMAIN
 PLATFORMS = ["sensor", "binary_sensor"]
 SERVICE_CONFIRM_FEED_PURCHASE = "confirm_feed_purchase"
 
+CONF_ALLOWED_USER_IDS = "allowed_user_ids"
 CONF_HOUSEHOLD_NAME = "household_name"
 DEFAULT_HOUSEHOLD_NAME = "Gemeinsamer Haushalt"
 

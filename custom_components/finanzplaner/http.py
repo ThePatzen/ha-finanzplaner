@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import base64
+from functools import wraps
 import hashlib
 import io
 import re
@@ -15,6 +16,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
 from . import planning
+from .access import can_access
 from .const import DOMAIN
 from .core import (
     Booking,
@@ -1165,7 +1167,28 @@ def _overview(
     }
 
 
-class PlanningView(HomeAssistantView):
+def _require_access(handler):
+    """Enforce household access before reading request bodies or financial data."""
+    @wraps(handler)
+    async def authorized(request: web.Request, **kwargs: Any):
+        if not can_access(request.app["hass"], request.get("hass_user")):
+            raise web.HTTPForbidden(text="Kein Zugriff auf den Finanzplaner.")
+        return await handler(request, **kwargs)
+
+    return authorized
+
+
+class FinanzplanerView(HomeAssistantView):
+    """Apply the access check inside HA's authentication for every HTTP verb."""
+
+    def register(self, hass, app, router):
+        for method in ("get", "post", "put", "patch", "delete", "head", "options"):
+            if handler := getattr(self, method, None):
+                setattr(self, method, _require_access(handler))
+        return super().register(hass, app, router)
+
+
+class PlanningView(FinanzplanerView):
     """Serve masked planning data and validate explicit user decisions."""
 
     url = "/api/finanzplaner/planning"
@@ -1204,7 +1227,7 @@ class PlanningView(HomeAssistantView):
         return self.json({"saved": True})
 
 
-class OverviewView(HomeAssistantView):
+class OverviewView(FinanzplanerView):
     """Return monthly values and the size of the full review queue."""
 
     url = "/api/finanzplaner/overview"
@@ -1226,7 +1249,7 @@ class OverviewView(HomeAssistantView):
         )
 
 
-class OverviewBreakdownView(HomeAssistantView):
+class OverviewBreakdownView(FinanzplanerView):
     """Return authenticated monthly source records for one comparison entry."""
 
     url = "/api/finanzplaner/overview/breakdown"
@@ -1279,7 +1302,7 @@ class OverviewBreakdownView(HomeAssistantView):
         )
 
 
-class PersonsView(HomeAssistantView):
+class PersonsView(FinanzplanerView):
     """Expose live Home Assistant person entities, not a copied address book."""
 
     url = "/api/finanzplaner/persons"
@@ -1301,7 +1324,7 @@ class PersonsView(HomeAssistantView):
         return self.json({"persons": persons})
 
 
-class AccountsView(HomeAssistantView):
+class AccountsView(FinanzplanerView):
     """List locally discovered accounts with masked identifiers."""
 
     url = "/api/finanzplaner/accounts"
@@ -1328,7 +1351,7 @@ class AccountsView(HomeAssistantView):
         )
 
 
-class AccountView(HomeAssistantView):
+class AccountView(FinanzplanerView):
     """Update the editable fields of one locally discovered account."""
 
     url = "/api/finanzplaner/accounts/{account_id}"
@@ -1396,7 +1419,7 @@ class AccountView(HomeAssistantView):
         return self.json(_response_payload({"account": account_payload(account)}))
 
 
-class PetsView(HomeAssistantView):
+class PetsView(FinanzplanerView):
     """List and create locally managed pet profiles."""
 
     url = "/api/finanzplaner/pets"
@@ -1450,7 +1473,7 @@ class PetsView(HomeAssistantView):
         return self.json(_response_payload({"pet": pet_payload(pet)}))
 
 
-class PetView(HomeAssistantView):
+class PetView(FinanzplanerView):
     """Update or reversibly archive one pet profile."""
 
     url = "/api/finanzplaner/pets/{pet_id}"
@@ -1567,7 +1590,7 @@ def _materialize_catalog_entry(
     }
 
 
-class CatalogsView(HomeAssistantView):
+class CatalogsView(FinanzplanerView):
     """List the first-class categories, areas and projects."""
 
     url = "/api/finanzplaner/catalogs"
@@ -1587,7 +1610,7 @@ class CatalogsView(HomeAssistantView):
         return self.json(_response_payload({"catalogs": catalogs}))
 
 
-class CatalogEntriesView(HomeAssistantView):
+class CatalogEntriesView(FinanzplanerView):
     """Create one category, area or project."""
 
     url = "/api/finanzplaner/catalogs/{kind}"
@@ -1640,7 +1663,7 @@ class CatalogEntriesView(HomeAssistantView):
         return self.json(_response_payload({"catalog": catalog_payload(entry), "kind": kind}))
 
 
-class CatalogEntryView(HomeAssistantView):
+class CatalogEntryView(FinanzplanerView):
     """Update or reversibly archive one catalog entry."""
 
     url = "/api/finanzplaner/catalogs/{kind}/{entry_id}"
@@ -1757,7 +1780,7 @@ def _materialize_feed_profile(
     }
 
 
-class FeedProfilesView(HomeAssistantView):
+class FeedProfilesView(FinanzplanerView):
     """List and create local feed-consumption profiles."""
 
     url = "/api/finanzplaner/feed-profiles"
@@ -1814,7 +1837,7 @@ class FeedProfilesView(HomeAssistantView):
         return self.json(_response_payload({"feed_profile": feed_profile_payload(profile)}))
 
 
-class FeedProfileView(HomeAssistantView):
+class FeedProfileView(FinanzplanerView):
     """Update or reversibly archive one feed profile."""
 
     url = "/api/finanzplaner/feed-profiles/{feed_profile_id}"
@@ -1889,7 +1912,7 @@ class FeedProfileView(HomeAssistantView):
         )
 
 
-class FeedProfilePurchaseView(HomeAssistantView):
+class FeedProfilePurchaseView(FinanzplanerView):
     """Record a confirmed purchase and move the next forecast forward."""
 
     url = "/api/finanzplaner/feed-profiles/{feed_profile_id}/purchase"
@@ -1932,7 +1955,7 @@ class FeedProfilePurchaseView(HomeAssistantView):
         )
 
 
-class PlanItemsView(HomeAssistantView):
+class PlanItemsView(FinanzplanerView):
     """List plan items and create a new recurring or one-time plan item."""
 
     url = "/api/finanzplaner/plan-items"
@@ -1994,7 +2017,7 @@ class PlanItemsView(HomeAssistantView):
         return self.json(_response_payload({"plan_item": plan_item_payload(item)}))
 
 
-class PlanItemView(HomeAssistantView):
+class PlanItemView(FinanzplanerView):
     """Update or reversibly archive one plan item."""
 
     url = "/api/finanzplaner/plan-items/{plan_item_id}"
@@ -2083,7 +2106,7 @@ class PlanItemView(HomeAssistantView):
         )
 
 
-class RulesView(HomeAssistantView):
+class RulesView(FinanzplanerView):
     """List and create local booking-allocation rules."""
 
     url = "/api/finanzplaner/rules"
@@ -2190,7 +2213,7 @@ class RulesView(HomeAssistantView):
         return self.json({"deleted": len(rule_ids)})
 
 
-class RuleExportView(HomeAssistantView):
+class RuleExportView(FinanzplanerView):
     """Export explicitly selected rule definitions."""
 
     url = "/api/finanzplaner/rules/export"
@@ -2225,7 +2248,7 @@ class RuleExportView(HomeAssistantView):
         })
 
 
-class RuleImportView(HomeAssistantView):
+class RuleImportView(FinanzplanerView):
     """Validate and append a portable rule export atomically."""
 
     url = "/api/finanzplaner/rules/import"
@@ -2291,7 +2314,7 @@ class RuleImportView(HomeAssistantView):
         })
 
 
-class RuleView(HomeAssistantView):
+class RuleView(FinanzplanerView):
     """Update editable fields or reversibly deactivate one booking rule."""
 
     url = "/api/finanzplaner/rules/{rule_id}"
@@ -2348,7 +2371,7 @@ class RuleView(HomeAssistantView):
         return self.json(_response_payload({"rule": rule_payload(rule, account)}))
 
 
-class RuleFromBookingView(HomeAssistantView):
+class RuleFromBookingView(FinanzplanerView):
     """Build a validated booking-rule template from one resolved booking."""
 
     url = "/api/finanzplaner/rules/from-booking/{booking_id}"
@@ -2404,7 +2427,7 @@ class RuleFromBookingView(HomeAssistantView):
         return self.json(_response_payload({"rule": rule_payload(values, account)}))
 
 
-class UnresolvedBookingsView(HomeAssistantView):
+class UnresolvedBookingsView(FinanzplanerView):
     """List imported bookings that still need an allocation."""
 
     url = "/api/finanzplaner/bookings/unresolved"
@@ -2536,7 +2559,7 @@ def _booking_details_payload(
     }
 
 
-class BookingDetailsView(HomeAssistantView):
+class BookingDetailsView(FinanzplanerView):
     """Expose the full context for one unresolved or resolved booking."""
 
     url = "/api/finanzplaner/bookings/{booking_id}/details"
@@ -2565,7 +2588,7 @@ class BookingDetailsView(HomeAssistantView):
         )
 
 
-class ResolvedBookingsView(HomeAssistantView):
+class ResolvedBookingsView(FinanzplanerView):
     """List every booking that has a confirmed allocation."""
 
     url = "/api/finanzplaner/bookings/resolved"
@@ -2649,7 +2672,7 @@ def _booking_matches(
     return True
 
 
-class BookingHistoryView(HomeAssistantView):
+class BookingHistoryView(FinanzplanerView):
     url = "/api/finanzplaner/bookings"
     name = "api:finanzplaner:bookings:history"
     requires_auth = True
@@ -2684,7 +2707,7 @@ class BookingHistoryView(HomeAssistantView):
         }))
 
 
-class ImportHistoryView(HomeAssistantView):
+class ImportHistoryView(FinanzplanerView):
     url = "/api/finanzplaner/imports"
     name = "api:finanzplaner:imports"
     requires_auth = True
@@ -2734,7 +2757,7 @@ class ImportHistoryView(HomeAssistantView):
         return self.json(_response_payload({"deleted": len(requested_ids)}))
 
 
-class ReportView(HomeAssistantView):
+class ReportView(FinanzplanerView):
     url = "/api/finanzplaner/report"
     name = "api:finanzplaner:report"
     requires_auth = True
@@ -2754,7 +2777,7 @@ class ReportView(HomeAssistantView):
         return self.json(_response_payload({"report": report, "from": start.isoformat(), "to": end.isoformat(), "view": view}))
 
 
-class BookingTargetRepairView(HomeAssistantView):
+class BookingTargetRepairView(FinanzplanerView):
     url = "/api/finanzplaner/bookings/{booking_id}/repair-targets"
     name = "api:finanzplaner:booking:repair-targets"
     requires_auth = True
@@ -2789,7 +2812,7 @@ class BookingTargetRepairView(HomeAssistantView):
         return self.json(_response_payload({"booking": _booking_response_projection(booking, hass=request.app["hass"])}))
 
 
-class BookingDeleteView(HomeAssistantView):
+class BookingDeleteView(FinanzplanerView):
     """Permanently delete a selected set of bookings."""
 
     url = "/api/finanzplaner/bookings"
@@ -2841,7 +2864,7 @@ class BookingDeleteView(HomeAssistantView):
         return self.json(_response_payload({"deleted": len(requested_ids)}))
 
 
-class ApplyRulesView(HomeAssistantView):
+class ApplyRulesView(FinanzplanerView):
     """Re-apply rules to every currently unresolved booking."""
 
     url = "/api/finanzplaner/bookings/apply-rules"
@@ -2859,7 +2882,7 @@ class ApplyRulesView(HomeAssistantView):
         return self.json(_response_payload(summary))
 
 
-class BookingAssignmentView(HomeAssistantView):
+class BookingAssignmentView(FinanzplanerView):
     """Resolve one booking against live Home Assistant persons or the household."""
 
     url = "/api/finanzplaner/bookings/{booking_id}"
@@ -2946,7 +2969,7 @@ class BookingAssignmentView(HomeAssistantView):
         )
 
 
-class BookingAllocationsView(HomeAssistantView):
+class BookingAllocationsView(FinanzplanerView):
     """Persist a custom cent-exact allocation for one booking."""
 
     url = "/api/finanzplaner/bookings/{booking_id}/allocations"
@@ -3023,7 +3046,7 @@ class BookingAllocationsView(HomeAssistantView):
         )
 
 
-class BookingUnresolveView(HomeAssistantView):
+class BookingUnresolveView(FinanzplanerView):
     """Move one resolved booking back into the review queue."""
 
     url = "/api/finanzplaner/bookings/{booking_id}/unresolve"
@@ -3064,7 +3087,7 @@ class BookingUnresolveView(HomeAssistantView):
         )
 
 
-class ImportView(HomeAssistantView):
+class ImportView(FinanzplanerView):
     """Import MT940/CAMT.053 files after an explicit user upload."""
 
     url = "/api/finanzplaner/import"
@@ -3290,7 +3313,7 @@ class ImportView(HomeAssistantView):
         )
 
 
-class BookingExportView(HomeAssistantView):
+class BookingExportView(FinanzplanerView):
     """Download the unchanged bank uploads belonging to selected bookings."""
 
     url = "/api/finanzplaner/bookings/export"
@@ -3400,7 +3423,7 @@ class BookingExportView(HomeAssistantView):
         )
 
 
-class ExcelPreviewView(HomeAssistantView):
+class ExcelPreviewView(FinanzplanerView):
     """Analyze an uploaded workbook without persisting its bytes or suggestions."""
 
     url = "/api/finanzplaner/excel/preview"
@@ -3429,7 +3452,7 @@ class ExcelPreviewView(HomeAssistantView):
         return self.json(preview_payload(preview))
 
 
-class ExcelConfirmView(HomeAssistantView):
+class ExcelConfirmView(FinanzplanerView):
     """Persist only the explicitly selected items from a transient preview."""
 
     url = "/api/finanzplaner/excel/confirm"

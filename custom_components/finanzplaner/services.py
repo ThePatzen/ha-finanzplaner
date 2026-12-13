@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 
+from .access import can_access
 from .const import DOMAIN, SERVICE_CONFIRM_FEED_PURCHASE
 from .core import record_feed_profile_purchase
 
@@ -24,6 +25,11 @@ async def async_setup_services(hass: Any, entry_id: str) -> None:
     """Register services for the active config entry."""
 
     async def async_confirm_feed_purchase(call: Any) -> None:
+        # HA automations can run without a user context.
+        if (user_id := call.context.user_id) is not None:
+            user = await hass.auth.async_get_user(user_id)
+            if not can_access(hass, user):
+                raise Unauthorized(user_id=user_id)
         coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
         if coordinator is None:
             raise HomeAssistantError("Finanzplaner ist nicht eingerichtet.")

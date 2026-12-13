@@ -65,6 +65,7 @@ def _load_services_module():
 
     fake_exceptions = types.ModuleType("homeassistant.exceptions")
     fake_exceptions.HomeAssistantError = HomeAssistantError
+    fake_exceptions.Unauthorized = HomeAssistantError
     fake_helpers = types.ModuleType("homeassistant.helpers")
     fake_config_validation = types.ModuleType(
         "homeassistant.helpers.config_validation"
@@ -301,6 +302,7 @@ class ReminderServiceTests(unittest.TestCase):
         asyncio.run(
             handler(
                 SimpleNamespace(
+                    context=SimpleNamespace(user_id=None),
                     data={
                         "feed_profile_id": profile["id"],
                         "purchase_date": date.today().isoformat(),
@@ -319,6 +321,7 @@ class ReminderServiceTests(unittest.TestCase):
             asyncio.run(
                 handler(
                     SimpleNamespace(
+                        context=SimpleNamespace(user_id=None),
                         data={
                             "feed_profile_id": "unknown",
                             "purchase_date": date.today().isoformat(),

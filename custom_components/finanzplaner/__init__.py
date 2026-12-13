@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .const import (
+    CONF_ALLOWED_USER_IDS,
     CONF_HOUSEHOLD_NAME,
     DEFAULT_HOUSEHOLD_NAME,
     DOMAIN,
@@ -120,7 +122,6 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
 async def async_setup_entry(hass: Any, entry: Any) -> bool:
     """Load the local store, coordinator, sensors and native panel."""
 
-    from homeassistant.components import frontend
     from homeassistant.components.http import StaticPathConfig
 
     from .coordinator import FinanzplanerCoordinator
@@ -142,21 +143,8 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
             [StaticPathConfig(static_url, str(static_dir), False)]
         )
         hass.data[_STATIC_URL_KEY] = static_url
-    static_url = hass.data[_STATIC_URL_KEY]
-    frontend.async_register_built_in_panel(
-        hass,
-        component_name="custom",
-        sidebar_title="Finanzplaner",
-        sidebar_icon="mdi:chart-timeline-variant",
-        frontend_url_path=DOMAIN,
-        config={
-            "_panel_custom": {
-                "name": "finanzplaner-panel",
-                "module_url": f"{static_url}/panel.js",
-                "embed_iframe": False,
-            }
-        },
-    )
+    _register_panel(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_async_update_panel))
     hass.data[DOMAIN][entry.entry_id] = coordinator
     try:
         await async_setup_services(hass, entry.entry_id)
@@ -165,6 +153,35 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
         await _async_cleanup_entry(hass, entry)
         raise
     return True
+
+
+def _register_panel(hass: Any, entry: Any, *, update: bool = False) -> None:
+    """Hide the sidebar entry from regular users in administrator-only mode."""
+    from homeassistant.components import frontend
+
+    static_url = hass.data[_STATIC_URL_KEY]
+    frontend.async_register_built_in_panel(
+        hass,
+        component_name="custom",
+        sidebar_title="Finanzplaner",
+        sidebar_icon="mdi:chart-timeline-variant",
+        frontend_url_path=DOMAIN,
+        require_admin=not entry.options.get(CONF_ALLOWED_USER_IDS),
+        update=update,
+        config={
+            "access_revision": uuid4().hex,
+            "_panel_custom": {
+                "name": "finanzplaner-panel",
+                "module_url": f"{static_url}/panel.js",
+                "embed_iframe": False,
+            }
+        },
+    )
+
+
+async def _async_update_panel(hass: Any, entry: Any) -> None:
+    """Prompt open panels to recheck access without reloading sensors."""
+    _register_panel(hass, entry, update=True)
 
 
 async def _async_cleanup_entry(hass: Any, entry: Any) -> None:

@@ -12,5 +12,19 @@
     "abort": {
       "already_configured": "Finanzplaner is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Finanzplaner access",
+        "description": "Administrators always have access. Selected users can view, edit and export all household data. Leave the list empty for administrators only. Sensors remain visible to everyone.",
+        "data": {
+          "allowed_user_ids": "Additional users"
+        }
+      }
+    },
+    "abort": {
+      "users_changed": "The user list has changed. Open the settings again."
+    }
   }
 }

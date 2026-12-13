@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components import finanzplaner
-from custom_components.finanzplaner.const import DOMAIN, PLATFORMS
+from custom_components.finanzplaner.const import CONF_ALLOWED_USER_IDS, DOMAIN, PLATFORMS
 
 
 class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
@@ -74,7 +74,10 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
                 async_unload_platforms=AsyncMock(side_effect=[False, True]),
             ),
         )
-        entry = SimpleNamespace(entry_id="test-entry", data={})
+        entry = SimpleNamespace(
+            entry_id="test-entry", data={}, options={},
+            async_on_unload=Mock(), add_update_listener=Mock(),
+        )
 
         with patch.dict(sys.modules, modules), patch.object(Path, "read_text", guarded_read_text):
             self.assertTrue(await finanzplaner.async_setup_entry(hass, entry))
@@ -102,11 +105,24 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             forward.side_effect = None
             self.assertTrue(await finanzplaner.async_setup_entry(hass, entry))
             self.assertIsNot(hass.data[DOMAIN][entry.entry_id], coordinator)
+            update = entry.add_update_listener.call_args.args[0]
+            entry.async_on_unload.assert_called_with(entry.add_update_listener.return_value)
+            entry.options = {CONF_ALLOWED_USER_IDS: ["selected-user"]}
+            await update(hass, entry)
+            entry.options = {CONF_ALLOWED_USER_IDS: []}
+            await update(hass, entry)
 
         self.assertEqual(manifest_reads, [manifest_path])
         hass.http.async_register_static_paths.assert_awaited_once()
-        self.assertEqual(len(panel_calls), 3)
-        self.assertEqual(panel_calls[0], panel_calls[-1])
+        self.assertEqual([call["require_admin"] for call in panel_calls], [True, True, True, False, True])
+        self.assertTrue(all(call["update"] for call in panel_calls[-2:]))
+        self.assertNotIn("selected-user", json.dumps(panel_calls[-2]["config"]))
+        self.assertNotEqual(
+            panel_calls[-2]["config"]["access_revision"], panel_calls[-1]["config"]["access_revision"]
+        )
+        self.assertEqual(
+            panel_calls[0]["config"]["_panel_custom"], panel_calls[-1]["config"]["_panel_custom"]
+        )
         self.assertEqual(services_module.async_setup_services.await_count, 3)
         static_paths = hass.http.async_register_static_paths.call_args.args[0]
         self.assertEqual(static_paths[0].url_path, f"/api/finanzplaner/static/{version}")

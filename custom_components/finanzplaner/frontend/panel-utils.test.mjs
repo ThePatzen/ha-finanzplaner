@@ -1169,6 +1169,41 @@ test("live empty data never inherits demo metrics or trend points", () => {
   assert.match(markup, /Keine Vergleichswerte/);
 });
 
+test("access is checked before rendering finance data or requesting reports and rules", async () => {
+  const panel = comparisonTestPanel();
+  delete panel._render;
+  panel.isConnected = true;
+  const calls = [];
+  panel._hass = { fetchWithAuth: async (url) => {
+    calls.push(url);
+    return new Response("Forbidden", { status: 403 });
+  } };
+  const loading = panel._openPanel();
+  assert.match(panel.shadowRoot.innerHTML, /Zugriff auf den Finanzplaner wird geprüft/);
+  await loading;
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /overview/);
+  assert.match(panel.shadowRoot.innerHTML, /Kein Zugriff auf den Finanzplaner/);
+  assert.match(panel.shadowRoot.innerHTML, /Zurück zu Home Assistant/);
+  assert.doesNotMatch(panel.shadowRoot.innerHTML, /Futter &lt;Bio&gt;|Buchungen prüfen|Demo-Daten|<form/);
+});
+
+test("a forbidden request hides an open panel and a connection error allows retry", async () => {
+  const panel = comparisonTestPanel();
+  delete panel._render;
+  panel.isConnected = true;
+  panel._accessState = "ready";
+  panel.shadowRoot.innerHTML = "Private Haushaltsdaten";
+  panel._hass = { fetchWithAuth: async () => new Response(null, { status: 403 }) };
+  await panel._fetch("/api/finanzplaner/accounts");
+  assert.match(panel.shadowRoot.innerHTML, /Kein Zugriff/);
+  assert.doesNotMatch(panel.shadowRoot.innerHTML, /Private Haushaltsdaten/);
+  panel._hass.fetchWithAuth = async () => { throw new Error("Offline"); };
+  await panel._openPanel();
+  assert.match(panel.shadowRoot.innerHTML, /Erneut versuchen/);
+  assert.doesNotMatch(panel.shadowRoot.innerHTML, /Kein Zugriff/);
+});
+
 test("overview API errors show a live error state instead of demo values", async () => {
   const panel = comparisonTestPanel();
   panel.isConnected = true;

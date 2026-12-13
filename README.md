@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.23.2](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.24.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -52,9 +52,21 @@ Personen übernimmt Finanzplaner aus Home Assistant (`person.*`).
 
 ### Zugriff und Datenschutz
 
-**Angemeldete Home-Assistant-Benutzer können die gemeinsamen Finanzdaten
-einsehen und bearbeiten.** Es gibt keine getrennten Berechtigungen pro Konto
-oder Person. Prüfe vor dem ersten Import, wer Zugang zu deiner Instanz hat.
+**Standardmäßig können nur Home-Assistant-Administratoren den Finanzplaner
+öffnen.** Das gilt auch nach dem Update. Unter **Einstellungen → Geräte &
+Dienste → Finanzplaner → Konfigurieren** kannst du weitere Benutzer auswählen.
+Speichere eine leere Auswahl, um alle zusätzlichen Freigaben zu entfernen.
+Änderungen gelten ab der nächsten Anfrage, ohne Neustart.
+
+Freigegebene Benutzer können alle gemeinsamen Finanzdaten ansehen, bearbeiten
+und exportieren. Die Freigabe gilt für das Panel, die API und die Aktion zum
+Bestätigen eines Futterkaufs. Automationen ohne Benutzerkontext laufen weiter.
+Bei zusätzlichen Freigaben kann der Menüpunkt auch für andere Benutzer sichtbar
+sein. Beim Öffnen erhalten sie einen Hinweis auf die fehlende Berechtigung.
+
+**Die Sensoren bleiben für alle angemeldeten Benutzer sichtbar.** Dazu gehören
+auch Geldbeträge und Warnungen. Die Zuordnung von Personen zu Konten oder
+Buchungen hat keinen Einfluss auf die Freigabe.
 
 Bankdateien bleiben im lokalen Speicher von Home Assistant und lassen sich
 über ausgewählte Buchungen im Original exportieren. Behandle diese Exporte,

@@ -37,8 +37,10 @@ python3.14 -m venv .venv/marketplace
 ```
 
 Der Test startet Home Assistant mit einem leeren temporären Verzeichnis auf
-`127.0.0.1`. Er prüft die Einrichtung, den Zugriffsschutz der Übersicht,
-14 Entitäten, Service, Panel-Dateien, zweimaliges Neuladen und Entladen.
+`127.0.0.1`. Er prüft die Einrichtung, die Freigabe und den Entzug
+des Zugriffs, alle Finanz-API-Routen, den Service und die Sichtbarkeit aller
+14 Entitäten für gesperrte Benutzer. Er prüft außerdem die Panel-Dateien,
+zweimaliges Neuladen und Entladen.
 Die neuere Umgebung prüft zusätzlich die lokale Paketerkennung mit dem
 Marketplace-Code dieser Version. Der Test lädt keine Daten von GitHub und
 greift auf keine bestehende Home-Assistant-Installation zu.

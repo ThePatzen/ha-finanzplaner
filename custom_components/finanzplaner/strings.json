@@ -12,5 +12,19 @@
     "abort": {
       "already_configured": "Der Finanzplaner ist bereits eingerichtet."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Zugriff auf den Finanzplaner",
+        "description": "Administratoren haben immer Zugriff. Ausgewählte Benutzer dürfen alle Haushaltsdaten ansehen, bearbeiten und exportieren. Bei leerer Auswahl haben nur Administratoren Zugriff. Die Sensoren bleiben für alle sichtbar.",
+        "data": {
+          "allowed_user_ids": "Weitere Benutzer"
+        }
+      }
+    },
+    "abort": {
+      "users_changed": "Die Benutzerliste hat sich geändert. Öffne die Einstellungen erneut."
+    }
   }
 }

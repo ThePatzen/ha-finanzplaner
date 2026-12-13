@@ -8,6 +8,13 @@ in `custom_components/finanzplaner/http.py`, `core.py` und den fokussierten
 Payload- und Importtests, insbesondere `tests/test_account_payloads.py` und
 `tests/test_account_import.py`.
 
+Für Finanzdaten gelten die Berechtigungen aus `access.py`. Alle Finanz-Views
+erben von `FinanzplanerView`. Administratoren und zusätzlich per HA-Benutzer-ID
+freigegebene Benutzer dürfen auf die Daten zugreifen. Die Freigaben liegen in
+den Optionen des Konfigurationseintrags und gelten unabhängig von `person.*`.
+Aktionen mit Benutzerkontext prüfen dieselbe Freigabe. Sensoren bleiben
+zugänglich und erhalten keine zusätzlichen Finanzdetails.
+
 ## 2. Persistenz
 
 Schemaänderungen erfordern eine Migration und Regressionstestabdeckung. Beim

@@ -4,6 +4,7 @@ import asyncio
 import json
 from importlib.util import find_spec
 from pathlib import Path
+import re
 import shutil
 import socket
 import sys
@@ -12,7 +13,9 @@ from types import SimpleNamespace
 
 import aiohttp
 from homeassistant import bootstrap, core, loader, runner
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.components import frontend
+from homeassistant.exceptions import Unauthorized
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import __version__
 from homeassistant.helpers import entity_registry
@@ -64,6 +67,78 @@ def panel_exists(hass: core.HomeAssistant) -> bool:
     return DOMAIN in hass.data[frontend.DATA_PANELS]
 
 
+async def check_access(hass, entry, session, api):
+    """Exercise real HA authentication, option changes and every finance route."""
+    async def create_login(name, group):
+        user = await hass.auth.async_create_user(name, group_ids=[group])
+        refresh = await hass.auth.async_create_refresh_token(user, client_id="http://localhost/")
+        token = hass.auth.async_create_access_token(refresh)
+        return user.id, {"Authorization": f"Bearer {token}"}
+
+    async def check_overview(headers, expected):
+        async with session.get(f"{api}/overview", headers=headers) as response:
+            assert response.status == expected, (response.status, expected)
+
+    async def configure(selected):
+        options = hass.config_entries.options
+        flow = await options.async_init(entry.entry_id)
+        schema = flow["data_schema"].schema
+        selector = schema["allowed_user_ids"]
+        assert {o["value"] for o in selector.config["options"]} == {member_id, other_id}
+        field = next(key for key in schema if key == "allowed_user_ids")
+        assert field.description["suggested_value"] == entry.options.get("allowed_user_ids", [])
+        result = await options.async_configure(
+            flow["flow_id"], user_input={"allowed_user_ids": selected} if selected else {}
+        )
+        assert result["type"] == "create_entry", result["type"]
+        await hass.async_block_till_done()
+        assert entry.options["allowed_user_ids"] == selected
+
+    _, admin = await create_login("Admin", GROUP_ID_ADMIN)
+    member_id, member = await create_login("Alex", GROUP_ID_USER)
+    other_id, other = await create_login("Alex", GROUP_ID_USER)
+    await check_overview(admin, 200)
+    await check_overview(member, 403)
+    await configure([member_id])
+    await check_overview(admin, 200)
+    await check_overview(member, 200)
+    await check_overview(other, 403)
+
+    count = 0
+    for route in hass.http.app.router.routes():
+        path = route.resource.canonical
+        if not path.startswith(f"/api/{DOMAIN}/") or "/static/" in path or route.method == "OPTIONS":
+            continue
+        url = api + re.sub(r"{[^}]+}", "example", path.removeprefix(f"/api/{DOMAIN}"))
+        async with session.request(route.method, url, headers=other) as response:
+            assert response.status == 403, (path, route.method, response.status)
+        count += 1
+    assert count >= 48, count
+
+    try:
+        await hass.services.async_call(
+            DOMAIN, "confirm_feed_purchase", {"feed_profile_id": "missing"},
+            blocking=True, context=core.Context(user_id=other_id),
+        )
+    except Unauthorized:
+        pass
+    else:
+        raise AssertionError("Action accepted a user without access")
+
+    entities = entity_registry.async_entries_for_config_entry(entity_registry.async_get(hass), entry.entry_id)
+    assert len(entities) == 14
+    for entity in entities:
+        async with session.get(
+            f"{api.removesuffix(DOMAIN)}states/{entity.entity_id}", headers=other
+        ) as response:
+            assert response.status == 200, response.status
+
+    await configure([])
+    await check_overview(member, 403)
+    await check_overview(admin, 200)
+    print(f"Access checks passed for {count} routes, options, action and all 14 sensor states.")
+
+
 async def run(config_dir: Path) -> None:
     # Exclude default integrations unrelated to the panel and its dependencies.
     bootstrap.DEFAULT_INTEGRATIONS.intersection_update(
@@ -85,6 +160,7 @@ async def run(config_dir: Path) -> None:
         },
         "http": {"server_host": ["127.0.0.1"], "server_port": port},
         "frontend": {},
+        "api": {},
     }
     hass = core.HomeAssistant(str(config_dir))
     loader.async_setup(hass)
@@ -104,6 +180,8 @@ async def run(config_dir: Path) -> None:
             api = f"http://127.0.0.1:{port}/api/{DOMAIN}"
             async with session.get(f"{api}/overview") as response:
                 assert response.status == 401, response.status
+            await hass.async_block_till_done()
+            await check_access(hass, entry, session, api)
             for attempt in range(3):
                 if attempt:
                     assert await entries.async_reload(entry.entry_id)

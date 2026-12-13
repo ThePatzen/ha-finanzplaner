@@ -141,6 +141,12 @@ const styles = `
   a { color: inherit; }
   svg { display: block; }
 
+  .access-status { max-inline-size: 66ch; margin-inline: auto; padding: clamp(1.25rem, 5vw, 4rem) 1.25rem; line-height: 1.6; }
+  .access-status h1 { margin: 0; font: 700 1.65rem/1.2 var(--fp-display); text-wrap: balance; }
+  .access-status a { display: inline-flex; align-items: center; min-block-size: 2.75rem; gap: 0.5rem; font-weight: 700; text-underline-offset: 0.2em; }
+  .access-status button { display: flex; margin-block-end: 0.75rem; }
+  .access-status a:hover { text-decoration-thickness: 2px; }
+
   .app-shell {
     min-block-size: 100dvh;
     display: grid;
@@ -1183,6 +1189,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._month = new Date();
     this._data = { demo: false, month: this._month.toISOString().slice(0, 7) };
     this._view = "overview";
+    this._accessState = "checking";
     this._paginationUserId = null;
     this._comparisonDimension = "categories";
     this._comparisonCategoryGrouping = "structure";
@@ -1304,9 +1311,19 @@ class FinanzplanerPanel extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener("beforeunload", this._handleBeforeUnload);
-    this._render();
-    this._loadOverview();
-    this._loadReport("month");
+    this._openPanel();
+  }
+
+  async _openPanel() {
+    this._accessState = "checking";
+    if (!this._hass?.fetchWithAuth) {
+      this._render();
+      return;
+    }
+    const loaded = await this._loadOverview();
+    if (!loaded || !this.isConnected || this._accessState !== "checking") return;
+    this._accessState = "ready";
+    this._loadReport(this._reportView);
     this._loadRules().catch(() => {}).finally(() => {
       if (this.isConnected && ["rules", "review", "resolved"].includes(this._view)) this._render();
     });
@@ -1323,6 +1340,10 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   set hass(value) {
+    const revision = value?.panels?.finanzplaner?.config?.access_revision;
+    const recheck = !this._hass?.fetchWithAuth || this._accessRevision !== revision
+      || this._hass.user?.id !== value?.user?.id;
+    this._accessRevision = revision;
     this._hass = value;
     const userId = String(value?.user?.id || "default");
     if (this._paginationUserId !== userId) {
@@ -1333,6 +1354,16 @@ class FinanzplanerPanel extends HTMLElement {
         resolved: readPaginationPageSize(storage, this._paginationListKey("resolved")),
       };
     }
+    if (this.isConnected && recheck) this._openPanel();
+  }
+
+  async _fetch(path, options) {
+    const response = await fetchWithHomeAssistantAuth(this._hass, path, options);
+    if (response.status === 403 || response.status === 401) {
+      this._accessState = response.status === 403 ? "denied" : "unavailable";
+      if (this.isConnected) this._render();
+    }
+    return response;
   }
 
   _paginationStorage() {
@@ -1363,8 +1394,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "";
     if (this.isConnected) this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(
-        this._hass,
+      const response = await this._fetch(
         overviewRequestUrl(OVERVIEW_URL, request.month, request.categoryGrouping),
       );
       const result = await readApiResponse(response);
@@ -1374,10 +1404,12 @@ class FinanzplanerPanel extends HTMLElement {
       this._message = "";
       this._overviewLoadFailed = false;
       this._overviewError = "";
+      return true;
     } catch (error) {
       if (this._overviewRequest !== request || this._monthValue() !== request.month || this._comparisonCategoryGrouping !== request.categoryGrouping) return;
       this._data = dataWithDefaults({ demo: false, month: request.month });
       this._overviewLoadFailed = true;
+      if (this._accessState === "checking") this._accessState = "unavailable";
       this._overviewError = error.message || "Die Finanzplaner-API ist noch nicht erreichbar.";
       this._message = this._overviewError;
     } finally {
@@ -1448,7 +1480,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._report = null;
     if (this.isConnected) this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, reportRequestUrl(REPORT_URL, range.from, range.to, view));
+      const response = await this._fetch(reportRequestUrl(REPORT_URL, range.from, range.to, view));
       const result = await readApiResponse(response);
       if (this._reportRequest !== request) return;
       if (!response.ok) throw new Error(apiErrorMessage(result, `HTTP ${response.status}`));
@@ -1589,7 +1621,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._renderBookingDetailDialog();
     dialog.showModal();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, bookingDetailsRequestUrl(BOOKINGS_URL, bookingId));
+      const response = await this._fetch(bookingDetailsRequestUrl(BOOKINGS_URL, bookingId));
       const result = await readApiResponse(response);
       if (this._bookingDetailRequest !== request) return;
       if (!response.ok) throw new Error(apiErrorMessage(result, "Die Buchungsdetails konnten nicht geladen werden."));
@@ -1624,8 +1656,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._render();
     this.shadowRoot.querySelector("#comparison-details-heading")?.focus();
     try {
-      const response = await fetchWithHomeAssistantAuth(
-        this._hass,
+      const response = await this._fetch(
         breakdownRequestUrl(BREAKDOWN_URL, selection.month, dimension, key, selection.categoryGrouping),
       );
       const result = await readApiResponse(response);
@@ -1702,7 +1733,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Regeln werden erneut angewendet …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, APPLY_RULES_URL, { method: "POST" });
+      const response = await this._fetch(APPLY_RULES_URL, { method: "POST" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Die Regeln konnten nicht angewendet werden."));
       await this._loadReviewData();
@@ -1728,7 +1759,7 @@ class FinanzplanerPanel extends HTMLElement {
     if (["energy", "calendar"].includes(view)) return this._loadPlanning();
     if (view !== "people") return;
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, PERSONS_URL);
+      const response = await this._fetch(PERSONS_URL);
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, `HTTP ${response.status}`));
       this._persons = Array.isArray(result.persons) ? result.persons : [];
@@ -1761,7 +1792,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._rulesLoading = true;
     this._rulesLoadFailed = false;
     const request = Promise.all([RULES_URL, ACCOUNTS_URL, PERSONS_URL, PETS_URL, CATALOGS_URL].map(async (url) => {
-      const response = await fetchWithHomeAssistantAuth(this._hass, url);
+      const response = await this._fetch(url);
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Regeln oder Zuordnungsziele konnten nicht geladen werden."));
       return result;
@@ -1856,7 +1887,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._ruleMessage = `${ruleIds.length} ${ruleIds.length === 1 ? "Regel wird" : "Regeln werden"} exportiert …`;
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, RULE_EXPORT_URL, {
+      const response = await this._fetch(RULE_EXPORT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rule_ids: ruleIds }),
@@ -1888,7 +1919,7 @@ class FinanzplanerPanel extends HTMLElement {
       } catch {
         throw new Error("Die ausgewählte Datei enthält kein gültiges JSON.");
       }
-      const response = await fetchWithHomeAssistantAuth(this._hass, RULE_IMPORT_URL, {
+      const response = await this._fetch(RULE_IMPORT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1920,7 +1951,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._ruleMessage = `${ruleIds.length} ${noun} werden gelöscht …`;
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, RULES_URL, {
+      const response = await this._fetch(RULES_URL, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rule_ids: ruleIds }),
@@ -2153,7 +2184,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   async _postRule(url, payload) {
-    const response = await fetchWithHomeAssistantAuth(this._hass, url, {
+    const response = await this._fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const result = await readApiResponse(response);
@@ -2267,11 +2298,11 @@ class FinanzplanerPanel extends HTMLElement {
       offset: pageSize ? this._bookingHistoryPage.review * pageSize : 0,
     });
     const [bookingResponse, personsResponse, petsResponse, catalogsResponse, importsResponse] = await Promise.all([
-      fetchWithHomeAssistantAuth(this._hass, historyUrl),
-      fetchWithHomeAssistantAuth(this._hass, PERSONS_URL),
-      fetchWithHomeAssistantAuth(this._hass, PETS_URL),
-      fetchWithHomeAssistantAuth(this._hass, CATALOGS_URL),
-      fetchWithHomeAssistantAuth(this._hass, IMPORTS_URL),
+      this._fetch(historyUrl),
+      this._fetch(PERSONS_URL),
+      this._fetch(PETS_URL),
+      this._fetch(CATALOGS_URL),
+      this._fetch(IMPORTS_URL),
     ]);
     const [bookingResult, personsResult, petsResult, catalogsResult, importsResult] = await Promise.all([
       readApiResponse(bookingResponse),
@@ -2336,7 +2367,7 @@ class FinanzplanerPanel extends HTMLElement {
       limit: pageSize,
       offset: pageSize ? this._bookingHistoryPage.resolved * pageSize : 0,
     });
-    const response = await fetchWithHomeAssistantAuth(this._hass, historyUrl);
+    const response = await this._fetch(historyUrl);
     const result = await readApiResponse(response);
     if (!response.ok) throw new Error(apiErrorMessage(result, `HTTP ${response.status}`));
     this._resolvedBookings = Array.isArray(result.bookings) ? result.bookings : [];
@@ -2442,7 +2473,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = `${bookingIds.length} ${noun} werden gelöscht …`;
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, BOOKINGS_URL, {
+      const response = await this._fetch(BOOKINGS_URL, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ booking_ids: bookingIds }),
@@ -2487,7 +2518,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Importhistorie wird aktualisiert …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, IMPORTS_URL, {
+      const response = await this._fetch(IMPORTS_URL, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ import_ids: [id] }),
@@ -2517,7 +2548,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = `${bookingIds.length === 1 ? "Originaldatei wird" : "Originaldateien werden"} exportiert …`;
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, BOOKING_EXPORT_URL, {
+      const response = await this._fetch(BOOKING_EXPORT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ booking_ids: bookingIds }),
@@ -2558,8 +2589,8 @@ class FinanzplanerPanel extends HTMLElement {
     this.shadowRoot.querySelector("#content")?.focus({ preventScroll: true });
     try {
       const [accountsResponse, personsResponse] = await Promise.all([
-        fetchWithHomeAssistantAuth(this._hass, ACCOUNTS_URL),
-        fetchWithHomeAssistantAuth(this._hass, PERSONS_URL),
+        this._fetch(ACCOUNTS_URL),
+        this._fetch(PERSONS_URL),
       ]);
       const [accountsResult, personsResult] = await Promise.all([
         readApiResponse(accountsResponse),
@@ -2605,7 +2636,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   async _loadPets() {
-    const response = await fetchWithHomeAssistantAuth(this._hass, PETS_URL);
+    const response = await this._fetch(PETS_URL);
     const result = await readApiResponse(response);
     if (!response.ok) throw new Error(apiErrorMessage(result, `HTTP ${response.status}`));
     this._pets = Array.isArray(result.pets) ? result.pets : [];
@@ -2672,8 +2703,8 @@ class FinanzplanerPanel extends HTMLElement {
 
   async _loadFeedProfiles() {
     const [feedResponse, petsResponse] = await Promise.all([
-      fetchWithHomeAssistantAuth(this._hass, FEED_PROFILES_URL),
-      fetchWithHomeAssistantAuth(this._hass, PETS_URL),
+      this._fetch(FEED_PROFILES_URL),
+      this._fetch(PETS_URL),
     ]);
     const [feedResult, petsResult] = await Promise.all([
       readApiResponse(feedResponse),
@@ -2739,7 +2770,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   async _loadCatalogs() {
-    const response = await fetchWithHomeAssistantAuth(this._hass, CATALOGS_URL);
+    const response = await this._fetch(CATALOGS_URL);
     const result = await readApiResponse(response);
     if (!response.ok) throw new Error(apiErrorMessage(result, `HTTP ${response.status}`));
     const catalogs = result.catalogs || {};
@@ -2852,7 +2883,7 @@ class FinanzplanerPanel extends HTMLElement {
       ? `${CATALOGS_URL}/${encodeURIComponent(kind)}`
       : `${CATALOGS_URL}/${encodeURIComponent(kind)}/${encodeURIComponent(entryId)}`;
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, url, {
+      const response = await this._fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(this._catalogPayload(draft)),
@@ -2895,7 +2926,7 @@ class FinanzplanerPanel extends HTMLElement {
     button.disabled = true;
     if (status) status.textContent = "Wird archiviert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${CATALOGS_URL}/${encodeURIComponent(kind)}/${encodeURIComponent(entryId)}`, { method: "DELETE" });
+      const response = await this._fetch(`${CATALOGS_URL}/${encodeURIComponent(kind)}/${encodeURIComponent(entryId)}`, { method: "DELETE" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Der Stammdateneintrag konnte nicht archiviert werden."));
       this._catalogDrafts.delete(key);
@@ -2969,7 +3000,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   async _planningRequest(payload) {
-    const response = await fetchWithHomeAssistantAuth(this._hass,
+    const response = await this._fetch(
       payload ? PLANNING_URL : `${PLANNING_URL}?month=${this._monthValue()}`,
       payload ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : {});
     const result = await readApiResponse(response);
@@ -3176,10 +3207,10 @@ class FinanzplanerPanel extends HTMLElement {
 
   async _loadPlanItems() {
     const [planResponse, personsResponse, petsResponse, catalogsResponse] = await Promise.all([
-      fetchWithHomeAssistantAuth(this._hass, PLAN_ITEMS_URL),
-      fetchWithHomeAssistantAuth(this._hass, PERSONS_URL),
-      fetchWithHomeAssistantAuth(this._hass, PETS_URL),
-      fetchWithHomeAssistantAuth(this._hass, CATALOGS_URL),
+      this._fetch(PLAN_ITEMS_URL),
+      this._fetch(PERSONS_URL),
+      this._fetch(PETS_URL),
+      this._fetch(CATALOGS_URL),
     ]);
     const [planResult, personsResult, petsResult, catalogsResult] = await Promise.all([
       readApiResponse(planResponse),
@@ -3341,7 +3372,7 @@ class FinanzplanerPanel extends HTMLElement {
     if (button) button.disabled = true;
     if (status) status.textContent = "Planposten wird gespeichert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, url, {
+      const response = await this._fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -3383,7 +3414,7 @@ class FinanzplanerPanel extends HTMLElement {
     button.disabled = true;
     if (status) status.textContent = "Planposten wird archiviert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${PLAN_ITEMS_URL}/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+      const response = await this._fetch(`${PLAN_ITEMS_URL}/${encodeURIComponent(itemId)}`, { method: "DELETE" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Der Planposten konnte nicht archiviert werden."));
       this._planItemDrafts.delete(itemId);
@@ -3449,7 +3480,7 @@ class FinanzplanerPanel extends HTMLElement {
     if (status) status.textContent = "Tier wird gespeichert …";
     const url = petId === "new" ? PETS_URL : `${PETS_URL}/${encodeURIComponent(petId)}`;
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, url, {
+      const response = await this._fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(draft),
@@ -3491,7 +3522,7 @@ class FinanzplanerPanel extends HTMLElement {
     button.disabled = true;
     if (status) status.textContent = "Tier wird archiviert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${PETS_URL}/${encodeURIComponent(petId)}`, { method: "DELETE" });
+      const response = await this._fetch(`${PETS_URL}/${encodeURIComponent(petId)}`, { method: "DELETE" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Das Tier konnte nicht archiviert werden."));
       this._petDrafts.delete(petId);
@@ -3578,7 +3609,7 @@ class FinanzplanerPanel extends HTMLElement {
       ? FEED_PROFILES_URL
       : `${FEED_PROFILES_URL}/${encodeURIComponent(profileId)}`;
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, url, {
+      const response = await this._fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(this._feedProfilePayload(draft)),
@@ -3619,7 +3650,7 @@ class FinanzplanerPanel extends HTMLElement {
     button.disabled = true;
     if (status) status.textContent = "Futterprofil wird archiviert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${FEED_PROFILES_URL}/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+      const response = await this._fetch(`${FEED_PROFILES_URL}/${encodeURIComponent(profileId)}`, { method: "DELETE" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Das Futterprofil konnte nicht archiviert werden."));
       this._feedProfileDrafts.delete(profileId);
@@ -3658,7 +3689,7 @@ class FinanzplanerPanel extends HTMLElement {
     button.disabled = true;
     if (status) status.textContent = "Kauf wird bestätigt …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${FEED_PROFILES_URL}/${encodeURIComponent(profileId)}/purchase`, {
+      const response = await this._fetch(`${FEED_PROFILES_URL}/${encodeURIComponent(profileId)}/purchase`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ purchase_date: this._todayIsoDate() }),
@@ -3698,7 +3729,7 @@ class FinanzplanerPanel extends HTMLElement {
     if (button) button.disabled = true;
     if (status) status.textContent = "Änderungen werden gespeichert …";
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${ACCOUNTS_URL}/${encodeURIComponent(form.dataset.accountId)}`, {
+      const response = await this._fetch(`${ACCOUNTS_URL}/${encodeURIComponent(form.dataset.accountId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -3706,7 +3737,7 @@ class FinanzplanerPanel extends HTMLElement {
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Das Konto konnte nicht gespeichert werden."));
       if (status) status.textContent = "Konto gespeichert. Kontenliste wird aktualisiert …";
-      const accountsResponse = await fetchWithHomeAssistantAuth(this._hass, ACCOUNTS_URL);
+      const accountsResponse = await this._fetch(ACCOUNTS_URL);
       const accountsResult = await readApiResponse(accountsResponse);
       if (!accountsResponse.ok) {
         throw new Error(apiErrorMessage(accountsResult, "Das Konto wurde gespeichert, konnte aber nicht neu geladen werden."));
@@ -4097,7 +4128,7 @@ class FinanzplanerPanel extends HTMLElement {
     if (status) status.textContent = "Aufteilung wird gespeichert …";
     this._updateAllocationSummary(form);
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${BOOKINGS_URL}/${encodeURIComponent(form.dataset.bookingId)}/allocations`, {
+      const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(form.dataset.bookingId)}/allocations`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ allocations }),
@@ -4154,7 +4185,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Personenziel wird repariert …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${BOOKINGS_URL}/${encodeURIComponent(bookingId)}/repair-targets`, {
+      const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(bookingId)}/repair-targets`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(repairTargetsPayload([{ from, to }])),
       });
@@ -4178,7 +4209,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Zuordnung wird rückgängig gemacht …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, `${BOOKINGS_URL}/${encodeURIComponent(id)}/unresolve`, { method: "POST" });
+      const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(id)}/unresolve`, { method: "POST" });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Die Zuordnung konnte nicht rückgängig gemacht werden."));
       await this._loadResolvedBookings();
@@ -4205,7 +4236,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Import wird geprüft …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, IMPORT_URL, { method: "POST", body: form });
+      const response = await this._fetch(IMPORT_URL, { method: "POST", body: form });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Import fehlgeschlagen"));
       const fileFeedback = result.format === "ZIP" ? ` · ${result.files?.length || 0} Dateien geprüft` : "";
@@ -4226,7 +4257,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "Excel-Datei wird geprüft …";
     this._render();
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, EXCEL_PREVIEW_URL, { method: "POST", body: form });
+      const response = await this._fetch(EXCEL_PREVIEW_URL, { method: "POST", body: form });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Excel-Import fehlgeschlagen"));
       this._excelPreview = {
@@ -4291,7 +4322,7 @@ class FinanzplanerPanel extends HTMLElement {
       person_hint: suggestion.person_hint,
     }]));
     try {
-      const response = await fetchWithHomeAssistantAuth(this._hass, EXCEL_CONFIRM_URL, {
+      const response = await this._fetch(EXCEL_CONFIRM_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4403,7 +4434,27 @@ class FinanzplanerPanel extends HTMLElement {
     this._render();
   }
 
+  _accessTemplate() {
+    if (this._accessState === "checking") {
+      return '<main class="access-status" role="status">Zugriff auf den Finanzplaner wird geprüft …</main>';
+    }
+    const denied = this._accessState === "denied";
+    return `<main class="access-status">
+      <h1>${denied ? "Kein Zugriff auf den Finanzplaner" : "Finanzplaner nicht erreichbar"}</h1>
+      <p role="alert">${denied
+        ? "Bitte einen Home-Assistant-Administrator, dein Benutzerkonto für den Finanzplaner freizugeben."
+        : "Der Zugriff konnte nicht geprüft werden. Prüfe deine Verbindung und lade die Seite erneut."}</p>
+      ${denied ? "" : '<button type="button" class="section-action section-action--primary" data-access-retry>Erneut versuchen</button>'}
+      <a href="${homeAssistantPath(window.location.href)}">${icon("home", 18)} Zurück zu Home Assistant</a>
+    </main>`;
+  }
+
   _render() {
+    if (this._accessState !== "ready") {
+      this.shadowRoot.innerHTML = `<style>${styles}</style>${this._accessTemplate()}`;
+      this.shadowRoot.querySelector("[data-access-retry]")?.addEventListener("click", () => this._openPanel());
+      return;
+    }
     if (!['review', 'resolved'].includes(this._view) && (this._bookingDetailRequest || this._bookingDetailTrigger)) this._closeBookingDetails();
     const bookingDetailWasOpen = Boolean(
       this._bookingDetailRequest || this._bookingDetail || this._bookingDetailLoading
