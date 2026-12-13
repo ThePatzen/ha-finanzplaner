@@ -66,6 +66,70 @@ Danach erscheint Finanzplaner in der Home-Assistant-Seitenleiste. MT940- und CAM
 
 Archivieren deaktiviert einen Planposten nur; der Eintrag bleibt erhalten und kann über den Aktiv-Schalter wieder eingeschaltet werden. Beträge werden als positive Eurobeträge gespeichert, die Richtung bestimmt ihre Wirkung in der Übersicht.
 
+## Beträge, Abgleich und Prognosen
+
+Unter **Planen → Planposten öffnen** kannst du für einen Planposten mehrere
+Beträge hinterlegen. Jeder Betrag gilt ab seinem Datum bis zur nächsten
+Änderung. Ein leerer erster Stichtag steht für den Beginn des Planpostens.
+Für eine Zahlung gilt der Betrag am Fälligkeitstag. Ohne festgelegten Termin
+oder Startdatum gilt die letzte Änderung des Monats. Bei wiederkehrenden
+Zahlungen am 31. zählt in kürzeren Monaten der letzte Kalendertag.
+
+Mit **Gültig von erkennen** sucht Finanzplaner die chronologisch erste
+importierte Buchung mit genau diesem Centbetrag und derselben Zahlungsrichtung.
+Er durchsucht alle Konten einschließlich ungeklärter Buchungen und überspringt
+Duplikate und bestätigte Umbuchungen. Der Zahlungspartner dient zur Kontrolle.
+Auch ein anderer Empfänger kann denselben Betrag haben. Prüfe deshalb den
+Treffer, passe bei Bedarf das Datum an und speichere den Planposten.
+Die Erkennung selbst verknüpft keine Buchung.
+
+**Planen → Abgleich** zeigt die Zahlungen des gewählten Monats. Bei eindeutig
+passendem Restbetrag in derselben Richtung erscheint ein Vorschlag. Erst die
+Bestätigung verknüpft eine übernommene Buchung mit einem Planposten im
+Buchungsmonat. Eine Buchung kann genau eine Zahlung bedienen, eine Zahlung
+kann mehrere Teilzahlungen haben. „Auch bei kleinerem Betrag abschließen“
+markiert einen abweichenden Betrag als endgültig. Verknüpfungen kannst du
+wieder lösen. Die Prognose enthält das bestätigte Ist und offene Restbeträge.
+Eine bereits gebuchte Zahlung bleibt bis zur Verknüpfung im Plan offen.
+
+- Bestätigte interne Umbuchungen verbinden zwei übernommene Buchungen mit
+  gleichem Betrag und entgegengesetztem Vorzeichen auf verschiedenen Konten.
+  Beide Seiten bleiben im jeweiligen Kontostand, im Haushaltsergebnis
+  entfallen sie. Beim Löschen oder Zurücksetzen einer Seite löst sich das Paar.
+- **Kalender** zeigt pro Monat die Termine und den Zahlungsstatus einschließlich
+  Teilzahlungen, Abweichungen, überfälliger Beträge und Futterprognosen.
+- **Liquidität** rechnet ab dem eingetragenen Tagesendstand je aktivem Konto
+  mit allen späteren Buchungen bis heute außer Duplikaten. Für die gemeinsame
+  Vorschau müssen alle aktiven Konten einen Stichtag haben. Sie umfasst heutige
+  und in den nächsten 30 Tagen fällige offene Zahlungen sowie überfällige
+  Beträge des aktuellen Monats. Termine ohne Datum fehlen in der Vorschau.
+  Für verlässliche Werte müssen die Kontoauszüge aktuell und Zahlungen
+  abgeglichen sein.
+- **Sparziele** verwenden pro Rücklagenposten einen Anfangsstand und ein
+  Ziel. Der Fortschritt berücksichtigt nach dem Stichtag verknüpfte
+  Rücklagenzahlungen bis heute.
+- **Jahresplanung** vergleicht die fälligen Planbeträge mit unabhängigen
+  Szenarien. Ein Szenario addiert eine monatliche Änderung im gewählten
+  Zeitraum desselben Jahres. Für eine Anschaffung wähle denselben Anfangs-
+  und Endmonat und einen negativen Betrag.
+- **Energie** erkennt Strom- und PV-Bezeichnungen in Kategorien, Bereichen
+  und Projekten. Jede Aufteilung zählt einmal. PV hat Vorrang. Der
+  Jahreswert zeigt den Saldo aus gebuchten Erlösen und Kosten.
+
+## Warnungen in Home Assistant
+
+Der Binary-Sensor **Zahlung fällig** meldet offene Ausgaben und Rücklagen
+mit Termin bis einschließlich heute plus sieben Tage, einschließlich
+überfälliger Posten des aktuellen Monats. **Ausgabenbudget überschritten**
+meldet bestätigte Ausgaben über dem positiven Monatsbudget für Ausgaben.
+Verknüpfte Rücklagen zählen dabei separat.
+
+Die [Automationsvorlage](blueprints/automation/finanzplaner/warnung.yaml)
+kann für jedes Warnsignal einzeln verwendet werden. Wähle eine Aktion und
+eine Uhrzeit. Die Automation reagiert beim Wechsel von aus auf ein und
+wiederholt die Aktion täglich, solange das Signal aktiv ist. Die Integration
+selbst verschickt keine Nachrichten.
+
 ## Tiere zuordnen
 
 Über `Tiere` lassen sich lokale Profile wie `Fio` mit einem optionalen Tier-Typ

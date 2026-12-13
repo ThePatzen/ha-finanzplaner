@@ -271,6 +271,18 @@ class PlanItemApiTests(unittest.TestCase):
         self.assertTrue(archived["archived"])
         self.assertEqual(self.coordinator.store.save_count, 2)
 
+    def test_history_survives_partial_update_and_invalid_rate_is_atomic(self):
+        view = self.http.PlanItemView()
+        history = [{"valid_from": None, "amount": 100}, {"valid_from": "2026-10-12", "amount": 120}]
+        asyncio.run(view.post(self._request({"amounts": history}), "plan-item-1"))
+        result = asyncio.run(view.post(self._request({"name": "Neu"}), "plan-item-1"))
+        self.assertEqual(result["plan_item"]["amounts"], history)
+        for payload in ({"amounts": []}, {"amounts": history + history}, {"amount": 150}):
+            with self.assertRaises(self.bad_request):
+                asyncio.run(view.post(self._request(payload), "plan-item-1"))
+        self.assertEqual(self.coordinator.store.data["plan_items"][0]["amounts"], history)
+        self.assertEqual(self.coordinator.store.save_count, 2)
+
     def test_invalid_update_does_not_mutate_or_save(self):
         before = dict(self.coordinator.store.data["plan_items"][0])
         with self.assertRaises(self.bad_request):

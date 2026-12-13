@@ -28,6 +28,7 @@ PLAN_ITEM_FIELDS = frozenset(
         "project",
         "project_id",
         "amount",
+        "amounts",
         "frequency_months",
         "due_day",
         "due_date",
@@ -336,7 +337,7 @@ def _plan_amount(value: object) -> float:
         amount = Decimal(raw)
     except (InvalidOperation, ValueError) as exc:
         raise ValueError("Der Planbetrag muss ein positiver Eurobetrag sein.") from exc
-    if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
+    if not amount.is_finite() or amount <= 0 or amount >= 10**12 or amount.as_tuple().exponent < -2:
         raise ValueError(
             "Der Planbetrag muss positiv sein und darf höchstens zwei Nachkommastellen haben."
         )
@@ -373,7 +374,24 @@ def validate_plan_item_payload(
             raise ValueError("Die Richtung des Planpostens ist ungültig.")
         normalized["direction"] = direction
 
-    if not partial or "amount" in payload:
+    if "amounts" in payload:
+        rows = payload["amounts"]
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("Bitte mindestens einen Betrag eingeben.")
+        history = []
+        dates = set()
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {"valid_from", "amount"}:
+                raise ValueError("Jeder Betrag braucht ein Feld für den Gültigkeitsbeginn.")
+            start = _plan_date(row["valid_from"], "Gültig von")
+            if start in dates:
+                raise ValueError("Jeder Betrag braucht einen eigenen Gültigkeitsbeginn.")
+            dates.add(start)
+            history.append({"valid_from": start, "amount": _plan_amount(row["amount"])})
+        history.sort(key=lambda row: row["valid_from"] or "")
+        normalized["amounts"] = history
+        normalized["amount"] = history[0]["amount"]
+    elif not partial or "amount" in payload:
         normalized["amount"] = _plan_amount(payload.get("amount"))
 
     if not partial or "frequency_months" in payload:
@@ -647,7 +665,7 @@ def parse_allocation_payload(
             amount = Decimal(str(value))
         except InvalidOperation as exc:
             raise ValueError("Jeder Anteil benötigt einen positiven Eurobetrag.") from exc
-        if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
+        if not amount.is_finite() or amount <= 0 or amount >= 10**12 or amount.as_tuple().exponent < -2:
             raise ValueError(
                 "Beträge müssen positiv sein und dürfen höchstens zwei Nachkommastellen haben."
             )
@@ -1400,6 +1418,8 @@ def _month_window(month: str) -> tuple[date, date]:
         raise ValueError("Der Monat muss zwischen 01 und 12 liegen.")
     first = date(year, month_number, 1)
     if month_number == 12:
+        if year == 9999:
+            return first, date.max
         next_month = date(year + 1, 1, 1)
     else:
         next_month = date(year, month_number + 1, 1)
@@ -1600,6 +1620,16 @@ def _plan_item_occurs_in_month(
     return frequency_months == 1
 
 
+def plan_amount_at(item: dict, when: date) -> float:
+    """A missing first start means the original amount applied since inception."""
+    if not item.get("amounts"):
+        return float(item.get("amount", 0))
+    for row in reversed(item["amounts"]):
+        if not row["valid_from"] or row["valid_from"] <= when.isoformat():
+            return float(row["amount"])
+    return 0.0
+
+
 def plan_item_month_values(
     item: dict[str, object], month: str
 ) -> tuple[float, float]:
@@ -1614,11 +1644,18 @@ def plan_item_month_values(
     if not item.get("active", True):
         return 0.0, 0.0
 
-    amount = abs(_money(item.get("amount", 0)))
-    remaining_value = item.get("remaining_amount", item.get("amount", 0))
-    if remaining_value is None:
-        remaining_value = item.get("amount", 0)
-    remaining = abs(_money(remaining_value))
+    due = _overview_plan_payment_date(item, month_start, month_end)
+    start, end = _stored_plan_date(item.get("start_date")), _stored_plan_date(item.get("end_date"))
+    if (start and due < start) or (end and due > end):
+        return 0.0, 0.0
+    amount = abs(_money(plan_amount_at(item, due)))
+    remaining_value = item.get("remaining_amount")
+    if item.get("amounts") and len(item["amounts"]) > 1:
+        remaining_value = None
+    remaining = amount if remaining_value is None else min(amount, abs(_money(remaining_value)))
+    remaining = max(Decimal(0), remaining - _money(item.get("_paid", 0)))
+    if item.get("_closed"):
+        remaining = Decimal(0)
 
     frequency = item.get("frequency_months", 1)
     if frequency is not None and (
@@ -1630,14 +1667,9 @@ def plan_item_month_values(
     if frequency is None:
         budget = amount if occurs else Decimal("0.00")
     else:
-        start = _stored_plan_date(item.get("start_date"))
-        end = _stored_plan_date(item.get("end_date"))
-        if start and month_end < start or end and month_start > end:
-            budget = Decimal("0.00")
-        else:
-            budget = (amount / Decimal(frequency)).quantize(
-                MONEY_QUANT, rounding=ROUND_HALF_UP
-            )
+        budget = (amount / Decimal(frequency)).quantize(
+            MONEY_QUANT, rounding=ROUND_HALF_UP
+        )
 
     signed_budget = signed_plan_amount({**item, "amount": float(budget)})
     signed_scheduled = signed_plan_amount(
@@ -1646,76 +1678,70 @@ def plan_item_month_values(
     return signed_budget, signed_scheduled
 
 
-def overview_values(data: dict[str, object], month: str) -> dict[str, float | int]:
-    """Calculate the compact overview contract used by the panel and HA sensors."""
+def is_actual(booking: dict) -> bool:
+    """Legacy rows without status are posted. Transfers affect only bank balances."""
+    return booking.get("status", "resolved") == "resolved" and not booking.get("transfer_id")
 
-    plan_items = [
-        item
-        for item in data.get("plan_items", [])
-        if isinstance(item, dict) and item.get("active", True)
+
+def open_bookings(data: dict, month: str) -> list[dict]:
+    return [
+        row for row in data.get("bookings", [])
+        if isinstance(row, dict) and row.get("status") == "unresolved"
+        and not row.get("transfer_id") and str(row.get("booking_date", ""))[:7] == month
     ]
-    bookings = [
-        item for item in data.get("bookings", []) if isinstance(item, dict)
-    ]
-    plan_values = [plan_item_month_values(item, month) for item in plan_items]
-    plan = sum(monthly_plan for monthly_plan, _ in plan_values)
-    actual = sum(
-        float(item.get("amount", 0))
-        for item in bookings
-        if str(item.get("booking_date", "")).startswith(month)
-    )
-    planned_remaining = sum(
-        scheduled_cashflow for _, scheduled_cashflow in plan_values
-    )
-    feed_profiles = data.get("feed_profiles", [])
-    if not isinstance(feed_profiles, list):
-        feed_profiles = []
-    feed_forecast_total = sum(
-        scheduled_cashflow
-        for profile in feed_profiles
-        if isinstance(profile, dict)
-        for _, scheduled_cashflow in [feed_profile_month_values(profile, month)]
-    )
-    planned_remaining += feed_forecast_total
-    unresolved = [item for item in bookings if item.get("status") != "resolved"]
-    snapshot = month_snapshot(
-        planned_total=plan,
-        actual_total=actual,
-        planned_remaining=planned_remaining,
-        unresolved_total=sum(float(item.get("amount", 0)) for item in unresolved),
-    )
+
+
+def monthly_items(data: dict, month: str) -> list[dict]:
+    """Apply confirmed payments to one occurrence, never to the recurring template."""
+    paid = {}
+    closed = set()
+    for booking in data.get("bookings", []):
+        if not isinstance(booking, dict) or not is_actual(booking):
+            continue
+        key = booking.get("plan_item_id")
+        if not key or str(booking.get("booking_date", ""))[:7] != month:
+            continue
+        paid[key] = paid.get(key, Decimal(0)) + abs(_overview_booking_amount(booking))
+        if booking.get("settled"):
+            closed.add(key)
+    items = []
+    for item in data.get("plan_items", []):
+        if not isinstance(item, dict) or not item.get("active", True):
+            continue
+        key = item.get("id")
+        if key in paid:
+            item = {**item, "_paid": paid[key], "_closed": key in closed}
+        items.append(item)
+    return items
+
+
+def overview_values(data: dict, month: str, *, today: date | None = None) -> dict:
+    """Use the same monthly totals for the dashboard, reports and HA sensors."""
+    start, end = _month_window(month)
+    today = today or date.today()
+    period = overview_period(data, start, end, today=today)
     _, _, planned_by_direction, _ = _overview_breakdown_groups(data, month)
     payment_candidates = []
-    for item in plan_items:
-        monthly, scheduled = plan_item_month_values(item, month)
-        if scheduled:
-            payment_candidates.append(
-                (
-                    abs(_money(monthly)),
-                    _overview_plan_payment_date(item, *_month_window(month)),
-                )
-            )
+    for item in monthly_items(data, month):
+        _, scheduled = plan_item_month_values(item, month)
+        due = _overview_plan_payment_date(item, start, end)
+        if scheduled and due >= today and (item.get("due_day") or item.get("due_date") or item.get("start_date")):
+            payment_candidates.append((abs(_money(scheduled)), due))
     return {
-        "plan": snapshot.plan,
-        "forecast": snapshot.forecast,
-        "actual": snapshot.actual,
-        "variance": snapshot.variance,
-        "unresolved_total": snapshot.unresolved_total,
-        "unresolved_count": len(unresolved),
-        "planned_balance": snapshot.plan,
-        "actual_balance": snapshot.actual,
+        **period,
+        "planned_balance": period["plan"],
+        "actual_balance": period["actual"],
         "planned_income": float(_money(planned_by_direction["income"])),
         "planned_expenses": float(_money(planned_by_direction["expense"])),
         "planned_savings": float(_money(planned_by_direction["saving"])),
-        "unresolved_amount": snapshot.unresolved_total,
-        "household_balance": snapshot.actual,
+        "unresolved_amount": period["unresolved_total"],
+        "household_balance": period["actual"],
         "next_major_payment": (
             max(payment_candidates, key=lambda candidate: (candidate[0], -candidate[1].toordinal()))[1].isoformat()
             if payment_candidates
             else None
         ),
-        "unresolved_bookings": len(unresolved),
-        "feed_forecast_total": float(feed_forecast_total),
+        "unresolved_bookings": period["unresolved_count"],
     }
 
 
@@ -1726,13 +1752,15 @@ def _report_months(start: date, end: date) -> list[str]:
     last = date(end.year, end.month, 1)
     months = []
     while current <= last:
-        months.append(current.strftime("%Y-%m"))
+        months.append(current.isoformat()[:7])
+        if current == last:
+            break
         current = date(current.year + (current.month == 12), current.month % 12 + 1, 1)
     return months
 
 
 def overview_period(
-    data: dict[str, object], start: date, end: date
+    data: dict[str, object], start: date, end: date, *, today: date | None = None
 ) -> dict[str, object]:
     """Aggregate the resolved household cashflow for an inclusive date range."""
 
@@ -1748,16 +1776,18 @@ def overview_period(
         clipped_start, clipped_end = max(start, month_start), min(end, month_end)
         if clipped_start > clipped_end:
             continue
-        for item in data.get("plan_items", []) if isinstance(data.get("plan_items"), list) else []:
-            if isinstance(item, dict) and item.get("active", True):
-                monthly, remaining = plan_item_month_values(item, month)
-                plan += _money(monthly)
-                if _plan_item_occurs_in_month(item, clipped_start, clipped_end, item.get("frequency_months", 1)):
-                    scheduled += _money(remaining)
-        for profile in data.get("feed_profiles", []) if isinstance(data.get("feed_profiles"), list) else []:
-            if isinstance(profile, dict):
-                _, value = feed_profile_month_values(profile, month)
-                feed_forecast += _money(value)
+        for item in monthly_items(data, month):
+            monthly, remaining = plan_item_month_values(item, month)
+            plan += _money(monthly)
+            due = _overview_plan_payment_date(item, month_start, month_end)
+            if clipped_start <= due <= clipped_end:
+                scheduled += _money(remaining)
+        for profile in data.get("feed_profiles", []):
+            if isinstance(profile, dict) and profile.get("active", True):
+                forecast = feed_profile_forecast(profile, today=today)
+                due = _stored_plan_date(forecast.get("next_purchase_date"))
+                if due and clipped_start <= due <= clipped_end:
+                    feed_forecast -= _money(profile.get("expected_cost", 0))
         for booking in data.get("bookings", []) if isinstance(data.get("bookings"), list) else []:
             if not isinstance(booking, dict):
                 continue
@@ -1765,9 +1795,9 @@ def overview_period(
             if booking_date is None or not clipped_start <= booking_date <= clipped_end:
                 continue
             amount = _overview_booking_amount(booking)
-            if booking.get("status") == "resolved":
+            if is_actual(booking):
                 actual += amount
-            else:
+            elif booking.get("status") == "unresolved" and not booking.get("transfer_id"):
                 unresolved_count += 1
                 unresolved_total += abs(amount)
     forecast = actual + scheduled + feed_forecast
@@ -1793,12 +1823,12 @@ def cashflow_series(
         period = overview_period(data, max(start, month_start), min(end, month_end))
         income = expense = savings = Decimal("0.00")
         for booking in data.get("bookings", []) if isinstance(data.get("bookings"), list) else []:
-            if not isinstance(booking, dict) or booking.get("status") != "resolved":
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             if not (max(start, month_start) <= (_overview_booking_date(booking) or date.min) <= min(end, month_end)):
                 continue
             amount = _overview_booking_amount(booking)
-            if booking.get("direction") == "saving":
+            if booking.get("direction") == "saving" or booking.get("saving_payment"):
                 savings += amount
             elif amount >= 0:
                 income += amount
@@ -1843,7 +1873,7 @@ def overview_report(
                 labels[str(identifier)] = str(item.get(label_field) or item.get("name") or identifier)
         groups: dict[str, Decimal] = {}
         for booking in data.get("bookings", []) if isinstance(data.get("bookings"), list) else []:
-            if not isinstance(booking, dict) or booking.get("status") != "resolved":
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             booking_date = _overview_booking_date(booking)
             if booking_date is None or not start <= booking_date <= end:
@@ -2058,7 +2088,7 @@ def overview_comparison(
         kind: {} for kind in CATALOG_KINDS
     }
 
-    plan_items = data.get("plan_items", [])
+    plan_items = monthly_items(data, month)
     if isinstance(plan_items, list):
         for item in plan_items:
             if not isinstance(item, dict) or not item.get("active", True):
@@ -2081,7 +2111,7 @@ def overview_comparison(
     bookings = data.get("bookings", [])
     if isinstance(bookings, list):
         for booking in bookings:
-            if not isinstance(booking, dict):
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             booking_date = _overview_booking_date(booking)
             if booking_date is None or not month_start <= booking_date <= month_end:
@@ -2185,7 +2215,7 @@ def overview_breakdown(
     active_grouping = category_grouping if kind == "categories" else "structure"
     plan_items: list[dict[str, object]] = []
     source_categories: dict[str, str] = {}
-    stored_plan_items = data.get("plan_items", [])
+    stored_plan_items = monthly_items(data, month)
     if isinstance(stored_plan_items, list):
         for item in stored_plan_items:
             if not isinstance(item, dict) or not item.get("active", True):
@@ -2199,7 +2229,10 @@ def overview_breakdown(
             )
             plan, scheduled = plan_item_month_values(item, month)
             if item_key == normalized_key and (plan or scheduled):
-                plan_items.append(dict(item))
+                public_item = {k: v for k, v in item.items() if not k.startswith("_")}
+                due = _overview_plan_payment_date(item, *_month_window(month))
+                public_item.update(amount=plan_amount_at(item, due), remaining_amount=abs(scheduled))
+                plan_items.append(public_item)
                 if active_grouping == "name" and kind == "categories":
                     identifier = item.get("category_id")
                     if identifier not in (None, ""):
@@ -2212,7 +2245,7 @@ def overview_breakdown(
     stored_bookings = data.get("bookings", [])
     if isinstance(stored_bookings, list):
         for booking in stored_bookings:
-            if not isinstance(booking, dict):
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             booking_date = _overview_booking_date(booking)
             if booking_date is None or not month_start <= booking_date <= month_end:
@@ -2310,12 +2343,16 @@ def _overview_plan_payment_date(
     if due_date and month_start <= due_date <= month_end:
         return due_date
     start_date = _stored_plan_date(item.get("start_date"))
-    if start_date and month_start <= start_date <= month_end:
-        return start_date
     due_day = item.get("due_day")
-    if isinstance(due_day, int) and not isinstance(due_day, bool):
-        return month_start + timedelta(days=min(due_day, month_end.day) - 1)
-    return month_start
+    if not isinstance(due_day, int) or isinstance(due_day, bool) or due_day < 1:
+        if not due_date and not start_date:
+            # Without a due day the last rate introduced this month applies.
+            for rate in reversed(item.get("amounts", [])):
+                effective = _stored_plan_date(rate.get("valid_from"))
+                if effective and month_start <= effective <= month_end:
+                    return effective
+        due_day = (due_date or start_date or month_start).day
+    return month_start.replace(day=min(due_day, month_end.day))
 
 
 def _overview_breakdown_groups(
@@ -2344,7 +2381,7 @@ def _overview_breakdown_groups(
         "saving": Decimal("0.00"),
     }
 
-    plan_items = data.get("plan_items", [])
+    plan_items = monthly_items(data, month)
     if isinstance(plan_items, list):
         for item in plan_items:
             if not isinstance(item, dict) or not item.get("active", True):
@@ -2367,19 +2404,18 @@ def _overview_breakdown_groups(
     bookings = data.get("bookings", [])
     if isinstance(bookings, list):
         for booking in bookings:
-            if not isinstance(booking, dict):
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             booking_date = _overview_booking_date(booking)
             if booking_date is None or not month_start <= booking_date <= month_end:
                 continue
             amount = _overview_booking_amount(booking)
-            if amount > 0:
+            if booking.get("direction") == "saving" or booking.get("saving_payment"):
+                actual_by_direction["saving"] += amount
+            elif amount > 0:
                 actual_by_direction["income"] += amount
             elif amount < 0:
                 actual_by_direction["expense"] += amount
-            booking_direction = booking.get("direction")
-            if booking_direction == "saving":
-                actual_by_direction["saving"] += amount
 
             allocations = booking.get("allocations")
             clean_allocations = [
@@ -2441,7 +2477,7 @@ def overview_details(
     days = [month_start + timedelta(days=index) for index in range(day_count)]
     actual_by_day = {current: Decimal("0.00") for current in days}
     scheduled_by_day = {current: Decimal("0.00") for current in days}
-    plan_items = data.get("plan_items", [])
+    plan_items = monthly_items(data, month)
     if isinstance(plan_items, list):
         for item in plan_items:
             if not isinstance(item, dict) or not item.get("active", True):
@@ -2464,7 +2500,7 @@ def overview_details(
     bookings = data.get("bookings", [])
     if isinstance(bookings, list):
         for booking in bookings:
-            if not isinstance(booking, dict):
+            if not isinstance(booking, dict) or not is_actual(booking):
                 continue
             booking_date = _overview_booking_date(booking)
             if booking_date in actual_by_day:

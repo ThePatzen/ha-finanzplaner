@@ -656,5 +656,6 @@ def confirm_suggestions(
             "warnings": list(suggestion.warnings),
         }
         values.update(normalized_overrides.get(suggestion.id, {}))
+        values["amounts"] = [{"valid_from": None, "amount": values["amount"]}]
         materialized.append(values)
     return materialized, len(preview.suggestions) - len(selected_ids)

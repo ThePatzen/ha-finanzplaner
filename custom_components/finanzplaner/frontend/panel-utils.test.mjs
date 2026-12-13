@@ -1,4 +1,5 @@
 import test from "node:test";
+import * as planning from "./planning-ui.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
@@ -703,8 +704,9 @@ function ruleTestPanel() {
   };
   runInNewContext(panelSource
     .replace(/^import \{([^}]+)\} from "\.\/panel-utils.mjs";/, "const {$1} = utils;")
+    .replace(/import \{([^}]+)\} from "\.\/planning-ui.mjs";/, "const {$1} = planning;")
     .replaceAll("import.meta.url", JSON.stringify(new URL("./panel.js", import.meta.url).href)), {
-    utils, URL, Intl, console,
+    utils, planning, URL, Intl, console,
     HTMLElement: class { attachShadow() { this.shadowRoot = root; } },
     customElements: { define: (_name, value) => { Panel = value; } },
     window: { alert: () => {}, location: { href: "https://ha.example/finanzplaner" } },
@@ -1644,4 +1646,40 @@ test("uses the Home Assistant authenticated request method for protected panel A
   );
 
   assert.equal(response.status, 200);
+});
+
+test("plan editor keeps all rates and a one-off frequency through an edit", () => {
+  const panel = ruleTestPanel();
+  const draft = panel._planItemDraftFromItem({ amount: 10, frequency_months: null, amounts: [
+    { valid_from: null, amount: 10 }, { valid_from: "2026-12-05", amount: 20.25 },
+  ] });
+  const result = panel._planItemPayload(draft);
+  assert.equal(result.frequency_months, null);
+  assert.equal(result.amounts[0].valid_from, null);
+  assert.equal(result.amounts[1].amount, "20.25");
+  const html = planning.amountHistory(draft.amounts);
+  assert.equal(html.match(/data-detect-start/g).length, 2);
+  assert.match(html, /2026-12-05/);
+});
+
+test("transfer choices require a matching amount on another account and escape labels", () => {
+  const row = { id: "a", account_id: "one", amount: -10 };
+  const options = planning.transferOptions({ bookings: [row], accounts: [], peers: [
+    { account_id: "one", id: "same", amount: 10 },
+    { account_id: "two", id: "other", amount: 9 },
+    { account_id: "two", id: "valid", amount: 10, label: "<A>" },
+  ] }, "a");
+  assert.doesNotMatch(options, /same|other|<A>/);
+  assert.match(options, /value="valid"/);
+  assert.match(options, /&lt;A&gt;/);
+});
+
+test("calendar shows partial payments, overdue status and escaped names", () => {
+  const html = planning.planningContent("calendar", { events: [{
+    name: "<Strom>", date: "2026-12-05", status: "Teilzahlung", overdue: true,
+    planned: -100, paid: -50, remaining: -50,
+  }] });
+  assert.match(html, /Teilzahlung · Überfällig/);
+  assert.match(html, /&lt;Strom&gt;/);
+  assert.match(html, /05.12.2026/);
 });

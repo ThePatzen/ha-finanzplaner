@@ -1,5 +1,8 @@
 import { acceptSuggestionDraft, accountActiveStatus, accountOwnerStatus, addAllocationDraftRow, allocationErrorMessage, allocationRemaining, allocationSubmitState, bookingDetailRawJson, bookingDetailsRequestUrl, bookingGroups, bookingHistoryRequestUrl, bookingSelectionState, breakdownRequestUrl, comparisonDimensionLabel, comparisonEntries, conflictRuleIds, equalAllocationDraft, fetchWithHomeAssistantAuth, formatEuro, homeAssistantPath, overviewRequestUrl, planItemFrequencyLabel, planItemStatus, readApiResponse, readPaginationPageSize, removeAllocationDraftRow, repairTargetsPayload, reportRequestUrl, resolvedBookingSourceLabel, ruleConflictIds, ruleImportMessage, rulePayloadFromForm, ruleSelectionState, ruleStatusLabel, selectedSuggestionSummary, trendSummary, updateAllocationDraftRow, writePaginationPageSize } from "./panel-utils.mjs";
 
+import { amountHistory, escapeHtml, formatDate, planningContent, planningStyles, transferOptions } from "./planning-ui.mjs";
+
+const PLANNING_URL = "/api/finanzplaner/planning";
 const OVERVIEW_URL = "/api/finanzplaner/overview";
 const BREAKDOWN_URL = "/api/finanzplaner/overview/breakdown";
 const PLAN_ITEMS_URL = "/api/finanzplaner/plan-items";
@@ -29,12 +32,12 @@ const SECTION_OVERVIEW_META = {
   energy: {
     title: "Energie",
     kicker: "Energie im Haushalt",
-    description: "Behalte Strom- und Energieposten im Monatskontext und springe direkt in die Planung.",
+    description: "Vergleiche Stromkosten und Erlöse im Monat und prüfe das PV-Jahresergebnis.",
   },
   calendar: {
     title: "Kalender",
     kicker: "Monatsrhythmus",
-    description: "Lies den finanziellen Monatsverlauf an wenigen klaren Referenzpunkten.",
+    description: "Prüfe Fälligkeiten, Teilzahlungen und offene Beträge im Monatsverlauf.",
   },
   tasks: {
     title: "Aufgaben",
@@ -61,7 +64,7 @@ const HUB_OVERVIEW_META = {
   planning: {
     title: "Planen",
     kicker: "Plan und Regeln",
-    description: "Planposten und Zuordnungsregeln gemeinsam verwalten.",
+    description: "Gleiche Zahlungen ab und plane Kontostände, Sparziele und Jahresvarianten.",
   },
 };
 
@@ -101,6 +104,7 @@ const iconPaths = {
 };
 
 const styles = `
+  ${planningStyles}
   :host {
     --fp-navy: #17283e;
     --fp-navy-deep: #0b1e3b;
@@ -987,14 +991,6 @@ const fallbackOverview = {
   last_unresolved: { date: "2026-09-16", purpose: "Haushaltsbedarf", amount: -43.2 },
 };
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
 
 function icon(name, size = 20) {
   const path = iconPaths[name] || iconPaths.overview;
@@ -1011,11 +1007,6 @@ function monthFromValue(value) {
   return Number.isFinite(year) && Number.isFinite(month) ? new Date(year, month - 1, 1) : new Date();
 }
 
-function formatDate(value) {
-  if (!value) return "—";
-  const date = new Date(`${value}T12:00:00`);
-  return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" }).format(date);
-}
 
 function feedStatusLabel(status) {
   return {
@@ -1694,6 +1685,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._sectionLoadFailed = false;
     this._render();
     this._focusContent();
+    if (["energy", "calendar"].includes(view)) return this._loadPlanning();
     if (view !== "people") return;
     try {
       const response = await fetchWithHomeAssistantAuth(this._hass, PERSONS_URL);
@@ -1721,6 +1713,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._message = "";
     this._render();
     this._focusContent();
+    if (view === "planning") await this._loadPlanning();
   }
 
   async _loadRules({ fresh = false } = {}) {
@@ -2911,6 +2904,165 @@ class FinanzplanerPanel extends HTMLElement {
     ].join("");
   }
 
+  async _planningRequest(payload) {
+    const response = await fetchWithHomeAssistantAuth(this._hass,
+      payload ? PLANNING_URL : `${PLANNING_URL}?month=${this._monthValue()}`,
+      payload ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : {});
+    const result = await readApiResponse(response);
+    if (!response.ok) throw new Error(apiErrorMessage(result, "Planungsdaten sind nicht verfügbar."));
+    return result;
+  }
+
+  async _loadPlanning() {
+    const request = { month: this._monthValue(), view: this._view };
+    this._planningRequestState = request;
+    this._planning = null;
+    this._planningError = "";
+    this._render();
+    const current = () => this._planningRequestState === request
+      && this._monthValue() === request.month && this._view === request.view;
+    try {
+      const result = await this._planningRequest();
+      if (!current()) return;
+      if (result?.month !== request.month) throw new Error("Planungsmonat stimmt nicht überein.");
+      this._planning = result;
+    } catch (error) {
+      if (!current()) return;
+      this._planningError = error.message || "Planung konnte nicht geladen werden.";
+    }
+    this._render();
+  }
+
+  _planningTemplate(view) {
+    let content = '<p role="status">Planung wird geladen …</p>';
+    if (this._planningError) {
+      content = `<p role="alert">${escapeHtml(this._planningError)}</p><button class="section-action" data-plan-retry>Erneut versuchen</button>`;
+    } else if (this._planning?.month === this._monthValue()) {
+      content = planningContent(view, this._planning, this._planTab);
+    }
+    return `<section class="surface section-card planning-work" aria-label="Planung für ${monthLabel(this._month)}">
+      <div class="section-actions"><button type="button" class="section-action" data-action="previous-month" aria-label="Vorheriger Monat">${icon("chevronLeft", 18)}</button>
+        <strong>${monthLabel(this._month)}</strong><button type="button" class="section-action" data-action="next-month" aria-label="Nächster Monat">${icon("chevronRight", 18)}</button></div>
+      ${view === "planning" ? "" : `<h3>${view === "energy" ? "Energieposten" : "Monatskalender"}</h3>`}${content}
+      ${view === "planning" ? "" : `<div class="section-actions"><button type="button" class="section-action" data-section-nav="plan_items">Planposten öffnen</button>
+        <button type="button" class="section-action" data-section-nav="${view === "energy" ? "catalogs" : "planning"}">${view === "energy" ? "Stammdaten öffnen" : "Zahlungen abgleichen"}</button></div>`}
+      </section>`;
+  }
+
+  async _submitPlanning(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (this._planningSaving) return;
+    const action = form.dataset.planningAction;
+    const payload = { action, ...Object.fromEntries(new FormData(form)) };
+    if (form.dataset.id) payload[action.endsWith("balance") ? "account_id" : "id"] = form.dataset.id;
+    if (action === "link") payload.settled = payload.settled === "on";
+    if (this.shadowRoot.querySelectorAll("[data-planning-action][data-changed]").length > (form.hasAttribute("data-changed") ? 1 : 0)) {
+      if (!(await this._requestConfirmation("Beim Speichern werden die Änderungen in den anderen Formularen verworfen. Fortfahren?", {
+        title: "Andere Änderungen verwerfen", confirmLabel: "Verwerfen und speichern",
+      }))) return;
+    }
+    if ((action.startsWith("remove_") || action === "clear_balance") &&
+        !(await this._requestConfirmation("Diesen Eintrag entfernen? Die Bankbuchungen bleiben erhalten.", {
+          title: "Eintrag entfernen", confirmLabel: "Entfernen",
+        }))) return;
+    const status = form.querySelector("[data-save-status]");
+    this._planningSaving = true;
+    form.setAttribute("aria-busy", "true");
+    status.textContent = "Wird gespeichert …";
+    for (const control of form.elements) control.disabled = true;
+    try {
+      await this._planningRequest(payload);
+      this._planningDirty = false;
+      this._refreshReport = true;
+      await this._loadOverview();
+      await this._loadPlanning();
+      this._message = "Planung gespeichert.";
+      this._render();
+      this.shadowRoot.querySelector("[data-plan-tab][aria-pressed=true]")?.focus();
+    } catch (error) {
+      status.setAttribute("role", "alert");
+      status.textContent = error.message || "Speichern fehlgeschlagen.";
+      for (const control of form.elements) control.disabled = false;
+      form.removeAttribute("aria-busy");
+    } finally {
+      this._planningSaving = false;
+    }
+  }
+
+  async _detectStart(button) {
+    const row = button.closest("[data-amount-row]");
+    const amount = row.querySelector("[data-plan-item-field=amount]");
+    const date = row.querySelector("[data-plan-item-field=valid_from]");
+    const direction = button.form.querySelector("[data-plan-item-field=direction]");
+    const payload = { action: "detect", amount: amount.value, direction: direction.value };
+    const previous = date.value;
+    const status = row.querySelector("[role=status]");
+    button.disabled = true;
+    const save = button.form.querySelector("[type=submit]");
+    save.disabled = true;
+    status.textContent = "Erste passende Buchung wird gesucht …";
+    try {
+      const { match } = await this._planningRequest(payload);
+      if (!button.isConnected || amount.value !== payload.amount || direction.value !== payload.direction || date.value !== previous) {
+        status.textContent = "";
+        return;
+      }
+      if (!match) {
+        status.textContent = "Keine passende Buchung gefunden. Du kannst das Datum selbst eintragen.";
+        return;
+      }
+      date.value = match.date;
+      this._updatePlanItemDraft({ currentTarget: date });
+      status.textContent = `Erster Treffer am ${formatDate(match.date)} · ${match.label} · ${formatEuro(match.amount)}. Bitte vor dem Speichern prüfen.`;
+      date.focus();
+    } catch (error) {
+      status.textContent = error.message || "Erkennung fehlgeschlagen.";
+    } finally {
+      button.disabled = false;
+      if (button.isConnected) this._updatePlanItemDraft({ currentTarget: date });
+    }
+  }
+
+  _bindPlanning() {
+    this.shadowRoot.querySelector("[data-plan-retry]")?.addEventListener("click", () => this._loadPlanning());
+    this.shadowRoot.querySelectorAll("[data-plan-tab]").forEach(button => button.addEventListener("click", async () => {
+      if (!(await this._confirmDiscardUnsavedChanges())) return;
+      this._planTab = button.dataset.planTab;
+      this._render();
+      this.shadowRoot.querySelector("[data-plan-tab][aria-pressed=true]")?.focus();
+    }));
+    this.shadowRoot.querySelectorAll("[data-planning-action]").forEach(form => {
+      form.addEventListener("submit", event => this._submitPlanning(event));
+      const initial = new URLSearchParams(new FormData(form)).toString();
+      form.addEventListener("input", event => {
+        if (form.dataset.planningAction === "transfer" && event.target.name === "booking_id") {
+          const options = transferOptions(this._planning, event.target.value);
+          form.elements.other_id.innerHTML = `<option value="">${options ? "Bitte auswählen" : "Keine passende Gegenbuchung"}</option>${options}`;
+        }
+        const changed = initial !== new URLSearchParams(new FormData(form)).toString();
+        form.toggleAttribute("data-changed", changed);
+        this._planningDirty = Boolean(this.shadowRoot.querySelector("[data-planning-action][data-changed]"));
+        form.querySelector("button").disabled = !changed;
+        form.querySelector("[data-save-status]").textContent = changed ? "Geändert" : "Unverändert";
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-detect-start]").forEach(button =>
+      button.addEventListener("click", () => this._detectStart(button)));
+    this.shadowRoot.querySelectorAll("[data-add-amount], [data-remove-amount]").forEach(button => {
+      button.addEventListener("click", () => {
+        const form = button.form;
+        const draft = this._capturePlanItemDraft(form);
+        if (button.hasAttribute("data-add-amount")) draft.amounts.push({ amount: "", valid_from: "" });
+        else draft.amounts.splice(Number(button.dataset.removeAmount), 1);
+        this._planItemDrafts.set(form.dataset.planItemId, draft);
+        this._render();
+        const inputs = this.shadowRoot.querySelectorAll("[data-amount-row] input");
+        inputs[inputs.length - 2]?.focus();
+      });
+    });
+  }
+
   _newPlanItemDraft() {
     return {
       name: "",
@@ -2921,8 +3073,7 @@ class FinanzplanerPanel extends HTMLElement {
       area_id: "",
       project: "",
       project_id: "",
-      amount: "",
-      amount_input: "",
+      amounts: [{ amount: "", valid_from: "" }],
       frequency_months: 1,
       due_day: "",
       due_date: "",
@@ -2945,9 +3096,10 @@ class FinanzplanerPanel extends HTMLElement {
       area_id: item.area_id || "",
       project: item.project || "",
       project_id: item.project_id || "",
-      amount: Math.abs(numericAmount) || 0,
-      amount_input: Number.isFinite(numericAmount) ? Math.abs(numericAmount).toFixed(2) : "",
-      frequency_months: item.frequency_months ?? 1,
+      amounts: (item.amounts || [item]).map(row => ({
+        amount: Math.abs(Number(row.amount)).toFixed(2), valid_from: row.valid_from || "",
+      })),
+      frequency_months: item.frequency_months === undefined ? 1 : item.frequency_months,
       due_day: item.due_day ?? "",
       due_date: item.due_date || "",
       start_date: item.start_date || "",
@@ -3037,8 +3189,10 @@ class FinanzplanerPanel extends HTMLElement {
       area_id: area.id,
       project: project.label,
       project_id: project.id,
-      amount: value("amount"),
-      amount_input: value("amount"),
+      amounts: [...form.querySelectorAll("[data-amount-row]")].map(row => ({
+        amount: row.querySelector("[data-plan-item-field=amount]").value,
+        valid_from: row.querySelector("[data-plan-item-field=valid_from]").value,
+      })),
       frequency_months: value("frequency_months") === "" ? null : Number(value("frequency_months")),
       due_day: value("due_day"),
       due_date: value("due_date"),
@@ -3053,16 +3207,22 @@ class FinanzplanerPanel extends HTMLElement {
   _updatePlanItemDraft(event) {
     const form = event.currentTarget.closest("[data-plan-item-form]");
     if (!form) return;
+    if (event.type === "input") {
+      const field = event.currentTarget;
+      const scope = field.dataset.planItemField === "direction" ? form : field.closest("[data-amount-row]");
+      scope?.querySelectorAll("[data-amount-row] [role=status]").forEach(node => { node.textContent = ""; });
+    }
     const itemId = String(form.dataset.planItemId);
     const draft = this._capturePlanItemDraft(form);
     const item = this._planItems.find((candidate) => String(candidate.id) === itemId);
     const baseline = itemId === "new" ? this._newPlanItemDraft() : this._planItemDraftFromItem(item || {});
     this._planItemDrafts.set(itemId, draft);
-    this._setSaveButtonState(form, !this._draftsEqual(draft, baseline), this._planItemSubmissions.has(itemId));
+    this._setSaveButtonState(form, !this._draftsEqual(draft, baseline),
+      this._planItemSubmissions.has(itemId) || Boolean(form.querySelector("[data-detect-start]:disabled")));
     this._planItemErrors.delete(itemId);
     const status = form.querySelector("[data-plan-item-save-status]");
     status?.classList.remove("plan-item-save-status--error");
-    if (status) status.textContent = "";
+    if (status) status.textContent = this._draftsEqual(draft, baseline) ? "Unverändert" : "Geändert";
   }
 
   _planItemPayload(draft) {
@@ -3080,7 +3240,7 @@ class FinanzplanerPanel extends HTMLElement {
       area_id: optional(draft.area_id),
       project: optional(draft.project),
       project_id: optional(draft.project_id),
-      amount: String(draft.amount_input ?? draft.amount ?? "").trim(),
+      amounts: draft.amounts.map(row => ({ amount: row.amount.trim(), valid_from: optional(row.valid_from) })),
       frequency_months: frequency,
       due_day: dueDay ? Number(dueDay) : null,
       due_date: optional(draft.due_date),
@@ -3096,7 +3256,7 @@ class FinanzplanerPanel extends HTMLElement {
     event.preventDefault();
     const form = event.currentTarget;
     const itemId = String(form.dataset.planItemId);
-    if (this._planItemSubmissions.has(itemId)) return;
+    if (this._planItemSubmissions.has(itemId) || form.querySelector("[data-detect-start]:disabled")) return;
     if (!form.checkValidity()) {
       form.reportValidity();
       return;
@@ -3129,6 +3289,7 @@ class FinanzplanerPanel extends HTMLElement {
       this._planItemEditorId = null;
       this._message = itemId === "new" ? "Planposten angelegt." : "Planposten gespeichert.";
       await this._loadPlanItems();
+      this._refreshReport = true;
       this._render();
     } catch (error) {
       this._planItemErrors.set(itemId, error.message || "Der Planposten konnte nicht gespeichert werden.");
@@ -3165,6 +3326,7 @@ class FinanzplanerPanel extends HTMLElement {
       this._planItemEditorId = null;
       this._message = "Planposten archiviert. Du kannst ihn über den Aktiv-Schalter wieder einschalten.";
       await this._loadPlanItems();
+      this._refreshReport = true;
       this._render();
     } catch (error) {
       if (status) {
@@ -3578,6 +3740,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _hasUnsavedChanges() {
+    if (this._planningDirty || this._planningSaving) return true;
     if (this._ruleHasChanges() || this._ruleSubmitting || this._acceptedSuggestions.size) return true;
     for (const [itemId, draft] of this._planItemDrafts) {
       const item = this._planItems.find((candidate) => String(candidate.id) === itemId);
@@ -3614,7 +3777,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _hasPendingSubmissions() {
-    return this._deletingBookings || this._ruleSubmitting || this._ruleExporting || this._ruleImporting || this._ruleDeleting || this._planItemSubmissions.size > 0
+    return this._planningSaving || this._deletingBookings || this._ruleSubmitting || this._ruleExporting || this._ruleImporting || this._ruleDeleting || this._planItemSubmissions.size > 0
       || this._petSubmissions.size > 0
       || this._feedProfileSubmissions.size > 0
       || this._catalogSubmissions.size > 0
@@ -3623,6 +3786,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _discardUnsavedChanges() {
+    this._planningDirty = null;
     this._resetRuleEditor();
     this._acceptedSuggestions.clear();
     this._planItemDrafts.clear();
@@ -3663,6 +3827,11 @@ class FinanzplanerPanel extends HTMLElement {
     if (!(await this._confirmDiscardUnsavedChanges())) return;
     if (this._view !== "overview") this._clearBreakdown();
     this._view = "overview";
+    if (this._refreshReport) {
+      this._refreshReport = false;
+      this._loadOverview();
+      this._loadReport(this._reportView || "month");
+    }
     this._render();
     this._focusContent();
   }
@@ -4157,9 +4326,14 @@ class FinanzplanerPanel extends HTMLElement {
     return this._confirmDialogPromise;
   }
 
-  _shiftMonth(delta) {
+  async _shiftMonth(delta) {
+    if (this._view === "planning" && !(await this._confirmDiscardUnsavedChanges())) return;
     this._month = new Date(this._month.getFullYear(), this._month.getMonth() + delta, 1);
     this._clearBreakdown();
+    if (["planning", "calendar", "energy"].includes(this._view)) {
+      this._refreshReport = true;
+      return this._loadPlanning();
+    }
     this._loadOverview();
     if (this._reportView) this._loadReport(this._reportView);
     this._render();
@@ -4213,6 +4387,7 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _bindEvents() {
+    this._bindPlanning();
     this.shadowRoot.querySelectorAll("[data-comparison-dimension]").forEach((button) => button.addEventListener("click", () => this._setComparisonDimension(button.dataset.comparisonDimension)));
     this.shadowRoot.querySelectorAll("[data-comparison-grouping]").forEach((button) => button.addEventListener("click", () => this._setComparisonCategoryGrouping(button.dataset.comparisonGrouping)));
     this.shadowRoot.querySelectorAll("[data-comparison-detail]").forEach((button) => button.addEventListener("click", () => this._loadBreakdown(this._comparisonDimension, button.dataset.comparisonDetail)));
@@ -4371,6 +4546,10 @@ class FinanzplanerPanel extends HTMLElement {
       const target = button.dataset.sectionNav;
       if (target === "review") this._openReview();
       else if (target === "resolved") this._openResolvedBookings();
+      else if (target === "planning") {
+        this._planTab = "match";
+        this._openHubOverview("planning");
+      }
       else if (target === "plan_items") this._openPlanItems();
       else if (target === "rules") this._openRules();
       else if (target === "accounts") this._openAccounts();
@@ -4575,9 +4754,9 @@ class FinanzplanerPanel extends HTMLElement {
     const meta = HUB_OVERVIEW_META[view] || HUB_OVERVIEW_META.bookings;
     const actionButton = (target, label, iconName, tone = "") => `<button class="section-action${tone ? ` section-action--${tone}` : ""}" type="button" data-section-nav="${escapeHtml(target)}">${escapeHtml(label)} ${icon(iconName, 17)}</button>`;
     const body = view === "planning"
-      ? `<section class="surface section-card section-card--wide" aria-labelledby="planning-actions-heading"><h3 id="planning-actions-heading">Planung verwalten</h3><p>Pflege wiederkehrende Planposten und Regeln für automatische Zuordnung.</p><div class="section-actions">${actionButton("plan_items", "Planposten öffnen", "planner", "primary")}${actionButton("rules", "Regeln verwalten", "tasks")}</div></section>`
+      ? `<section class="surface section-card planning-toolbar" aria-labelledby="planning-actions-heading"><h3 id="planning-actions-heading">Planung verwalten</h3><p>Pflege wiederkehrende Planposten und Regeln für automatische Zuordnung.</p><div class="section-actions">${actionButton("plan_items", "Planposten öffnen", "planner", "primary")}${actionButton("rules", "Regeln verwalten", "tasks")}</div></section>`
       : `<section class="surface section-card section-card--wide" aria-labelledby="booking-actions-heading"><h3 id="booking-actions-heading">Buchungen bearbeiten</h3><p>Prüfe offene Buchungen oder öffne bereits übernommene Buchungen zur Kontrolle.</p><div class="section-actions">${actionButton("review", "Prüfliste öffnen", "warning", "accent")}${actionButton("resolved", "Übernommene Buchungen", "check")}</div></section>`;
-    const content = `<main class="main" id="content" tabindex="-1"><div class="section-view"><div class="section-view-header"><div><p class="section-kicker">${escapeHtml(meta.kicker)}</p><h2>${escapeHtml(meta.title)}</h2><p>${escapeHtml(meta.description)}</p></div><div class="section-view-actions"><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button></div></div><div class="section-view-grid">${body}</div></div></main>`;
+    const content = `<main class="main" id="content" tabindex="-1"><div class="section-view"><div class="section-view-header"><div><p class="section-kicker">${escapeHtml(meta.kicker)}</p><h2>${escapeHtml(meta.title)}</h2><p>${escapeHtml(meta.description)}</p></div><div class="section-view-actions"><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button></div></div><div class="section-view-grid">${body}${view === "planning" ? this._planningTemplate(view) : ""}</div></div></main>`;
     return this._shellTemplate(content);
   }
 
@@ -4593,38 +4772,8 @@ class FinanzplanerPanel extends HTMLElement {
       body = `<div class="empty-state section-status" role="status">Personen werden geladen …</div>`;
     } else if (this._sectionLoadFailed) {
       body = `<div class="empty-state section-status" role="alert">Personen stehen derzeit nicht zur Verfügung.<br><button class="section-action section-action--primary" type="button" data-section-retry>Erneut versuchen ${icon("arrowRight", 17)}</button></div>`;
-    } else if (view === "energy") {
-      const energyEntries = new Map();
-      [...data.areas.map((entry) => ({ ...entry, kind: "Bereich" })), ...data.categories.map((entry) => ({ ...entry, kind: "Kategorie" }))]
-        .filter((entry) => /energie|strom|pv|solar|photovoltaik|elektr/i.test(String(entry.name || "")))
-        .forEach((entry) => energyEntries.set(`${entry.kind}:${entry.name}`, entry));
-      const entries = [...energyEntries.values()];
-      const energyActual = entries.reduce((sum, entry) => sum + Number(entry.actual ?? entry.value ?? 0), 0);
-      const energyPlan = entries.reduce((sum, entry) => sum + Number(entry.plan ?? 0), 0);
-      const energyRows = entries.map((entry) => `<tr><th scope="row">${escapeHtml(entry.name)}</th><td class="section-table-muted">${escapeHtml(entry.kind)}</td><td class="section-table-number">${formatEuro(entry.actual ?? entry.value ?? 0)}</td><td class="section-table-number">${formatEuro(entry.plan ?? 0)}</td></tr>`).join("");
-      body = `<div class="section-view-grid">
-        ${metricCard("Energie · Ist", formatEuro(energyActual), entries.length ? `${entries.length} erkannte Energieposten` : "Noch nicht klassifiziert", energyActual < 0 ? "negative" : "positive")}
-        ${metricCard("Energie · Plan", formatEuro(energyPlan), entries.length ? "Planwert der erkannten Posten" : "Noch kein Planwert", energyPlan < 0 ? "negative" : "positive")}
-        ${metricCard("Monatsergebnis", formatEuro(data.forecast), `${monthLabel(this._month)} · Prognose`, data.forecast < 0 ? "negative" : "positive")}
-        <section class="surface section-card section-card--wide" aria-labelledby="energy-breakdown-heading"><h3 id="energy-breakdown-heading">Energieposten</h3><p>Bereiche und Kategorien mit Energiebezug aus der aktuellen Monatsauswertung.</p>${entries.length ? `<div class="section-data-table-wrap"><table class="section-data-table"><caption class="visually-hidden">Energieposten im Monatsvergleich</caption><thead><tr><th scope="col">Bezeichnung</th><th scope="col">Typ</th><th scope="col">Ist</th><th scope="col">Plan</th></tr></thead><tbody>${energyRows}</tbody></table></div>` : `<div class="section-empty">Noch keine Energieposten in der Auswertung gefunden. Ordne einen Planposten oder eine Buchung einer Kategorie bzw. einem Bereich wie Strom oder PV zu.${actionButton("plan_items", "Planposten öffnen", "arrowRight", "primary")}</div>`}</section>
-        <section class="surface section-card" aria-labelledby="energy-next-heading"><h3 id="energy-next-heading">Weiter planen</h3><p>Die Detailzuordnung bleibt in den Planposten nachvollziehbar und änderbar.</p><div class="section-actions">${actionButton("plan_items", "Planposten öffnen", "arrowRight", "primary")}${actionButton("catalogs", "Stammdaten öffnen")}</div></section>
-      </div>`;
-    } else if (view === "calendar") {
-      const trend = data.trend || {};
-      const series = [trend.planned || [], trend.forecast || [], trend.actual || []];
-      const count = Math.max(2, ...series.map((values) => values.length));
-      const todayIndex = Math.min(count - 1, Math.max(0, Number(trend.today_index || 0)));
-      const checkpoints = [...new Set([0, todayIndex, count - 1])];
-      const checkpointLabel = (index) => index === todayIndex && trend.today_label ? `Heute · ${trend.today_label}` : index === 0 ? "Monatsbeginn" : index === count - 1 ? "Monatsende" : `Tag ${index + 1}`;
-      const trendValue = (values, index) => Number.isFinite(Number(values[index])) ? formatEuro(values[index]) : "—";
-      const calendarRows = checkpoints.map((index) => `<tr><th scope="row">${escapeHtml(checkpointLabel(index))}</th><td class="section-table-number">${trendValue(trend.planned || [], index)}</td><td class="section-table-number">${trendValue(trend.forecast || [], index)}</td><td class="section-table-number">${trendValue(trend.actual || [], index)}</td></tr>`).join("");
-      body = `<div class="section-view-grid">
-        ${metricCard("Planung", formatEuro(data.plan), "geplantes Monatsergebnis", data.plan < 0 ? "negative" : "positive")}
-        ${metricCard("Prognose", formatEuro(data.forecast), "erwartetes Monatsergebnis", data.forecast < 0 ? "negative" : "positive")}
-        ${metricCard("Ist", formatEuro(data.actual), "bisher gebuchtes Ergebnis", data.actual < 0 ? "negative" : "positive")}
-        <section class="surface section-card section-card--wide" aria-labelledby="calendar-table-heading"><h3 id="calendar-table-heading">Monatskalender</h3><p>Finanzielle Referenzpunkte für ${monthLabel(this._month)} · kumulierte Werte in Euro.</p><div class="section-data-table-wrap"><table class="section-data-table"><caption class="visually-hidden">Kumulierte Werte im Monatsverlauf</caption><thead><tr><th scope="col">Referenzpunkt</th><th scope="col">Planung</th><th scope="col">Prognose</th><th scope="col">Ist</th></tr></thead><tbody>${calendarRows}</tbody></table></div></section>
-        <section class="surface section-card" aria-labelledby="calendar-next-heading"><h3 id="calendar-next-heading">Termine vorbereiten</h3><p>Planposten bilden die wiederkehrenden und einmaligen Zahlungstermine für den Monatsverlauf.</p><div class="section-actions">${actionButton("plan_items", "Planposten öffnen", "arrowRight", "primary")}</div><div class="section-note">${icon("calendarSmall", 18)}<span>Die Ansicht zeigt derzeit finanzielle Monatsmarken. Ein eigener Ereigniskalender folgt, sobald dafür Daten im Finanzplaner vorhanden sind.</span></div></section>
-      </div>`;
+    } else if (view === "energy" || view === "calendar") {
+      body = this._planningTemplate(view);
     } else if (view === "tasks") {
       const unresolvedCount = Number(data.unresolved_count) || 0;
       const feedForecast = Number(data.feed_forecast_total) || 0;
@@ -4731,13 +4880,13 @@ class FinanzplanerPanel extends HTMLElement {
       <div class="plan-item-fields">
         <label class="plan-item-field plan-item-field--wide" for="${fieldId("name")}">Bezeichnung<input id="${fieldId("name")}" name="name" data-plan-item-field="name" type="text" value="${escapeHtml(draft.name || "")}" maxlength="120" autocomplete="off" required></label>
         <label class="plan-item-field" for="${fieldId("direction")}">Richtung<select id="${fieldId("direction")}" name="direction" data-plan-item-field="direction" required><option value="income"${draft.direction === "income" ? " selected" : ""}>Einnahme</option><option value="expense"${draft.direction === "expense" ? " selected" : ""}>Ausgabe</option><option value="saving"${draft.direction === "saving" ? " selected" : ""}>Rücklage</option></select></label>
-        <label class="plan-item-field" for="${fieldId("amount")}">Betrag pro Zahlung<input id="${fieldId("amount")}" name="amount" data-plan-item-field="amount" type="text" inputmode="decimal" value="${escapeHtml(draft.amount_input ?? draft.amount ?? "")}" placeholder="z. B. 125,50" aria-describedby="${fieldId("amount-help")}" required><small id="${fieldId("amount-help")}">Positive Eurobeträge, maximal 2 Nachkommastellen</small></label>
         <label class="plan-item-field" for="${fieldId("category")}">Kategorie<select id="${fieldId("category")}" name="category_id" data-plan-item-field="category">${this._catalogOptions("categories", draft.category_id || draft.category, "Keine Kategorie")}</select></label>
         <label class="plan-item-field" for="${fieldId("area")}">Bereich<select id="${fieldId("area")}" name="area_id" data-plan-item-field="area">${this._catalogOptions("areas", draft.area_id || draft.area, "Kein Bereich")}</select></label>
         <label class="plan-item-field" for="${fieldId("project")}">Projekt<select id="${fieldId("project")}" name="project_id" data-plan-item-field="project">${this._catalogOptions("projects", draft.project_id || draft.project, "Kein Projekt")}</select></label>
         <label class="plan-item-field plan-item-target" for="${fieldId("target")}">Planungsziel<select id="${fieldId("target")}" name="target" data-plan-item-field="target">${this._planItemTargetOptions(draft.target)}</select></label>
         <label class="plan-item-field plan-item-target" for="${fieldId("pet_id")}">Tier (optional)<select id="${fieldId("pet_id")}" name="pet_id" data-plan-item-field="pet_id">${this._petOptions(draft.pet_id)}</select><small>Bleibt unabhängig von Person oder Haushalt erhalten.</small></label>
       </div>
+      ${amountHistory(draft.amounts)}
       <fieldset class="plan-item-schedule"><legend>Rhythmus und Gültigkeit</legend>
         <label class="plan-item-field" for="${fieldId("frequency_months")}">Rhythmus<select id="${fieldId("frequency_months")}" name="frequency_months" data-plan-item-field="frequency_months">${this._planItemFrequencyOptions(draft.frequency_months)}</select></label>
         <label class="plan-item-field" for="${fieldId("due_day")}">Fälligkeitstag<input id="${fieldId("due_day")}" name="due_day" data-plan-item-field="due_day" type="number" inputmode="numeric" min="1" max="31" step="1" value="${escapeHtml(draft.due_day ?? "")}" placeholder="z. B. 1"><small>Bei wiederkehrenden Zahlungen</small></label>
@@ -4764,13 +4913,16 @@ class FinanzplanerPanel extends HTMLElement {
 
   _planItemOverviewTemplate() {
     const activeCount = this._planItems.filter((item) => item.active !== false).length;
+    const today = new Date();
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
     const rows = this._planItems.map((item) => {
       const itemId = String(item.id);
       const name = item.name || "Planposten";
+      const current = (item.amounts || [item]).filter(row => !row.valid_from || row.valid_from <= iso).at(-1);
       return `<tr>
         <th scope="row">${escapeHtml(name)}</th>
         <td>${escapeHtml(this._planItemDirectionLabel(item.direction))}</td>
-        <td class="table-number">${formatEuro(item.amount)}</td>
+        <td class="table-number">${current ? formatEuro(current.amount) : "Noch nicht gültig"}${item.amounts?.length > 1 ? ` · ${item.amounts.length} Beträge` : ""}</td>
         <td>${escapeHtml(planItemFrequencyLabel(item.frequency_months))}</td>
         <td data-table-secondary>${escapeHtml(this._planItemTargetLabel(item.target))}</td>
         <td><span class="plan-item-status${item.active !== false ? "" : " plan-item-status--archived"}">${planItemStatus(item.active !== false)}</span></td>
@@ -4778,7 +4930,7 @@ class FinanzplanerPanel extends HTMLElement {
       </tr>`;
     }).join("");
     return `<div class="management-list-toolbar"><p><strong>${activeCount}</strong> aktive Planposten</p><button class="table-new-button" type="button" data-open-plan-item-editor data-plan-item-id="new">Planposten anlegen ${icon("plus", 17)}</button></div>
-      <div class="management-table-wrap"><table class="management-table"><caption class="visually-hidden">Planpostenübersicht</caption><thead><tr><th scope="col">Bezeichnung</th><th scope="col">Richtung</th><th scope="col">Betrag</th><th scope="col">Rhythmus</th><th scope="col">Ziel</th><th scope="col">Status</th><th scope="col" class="table-actions">Aktion</th></tr></thead><tbody>${rows || `<tr><td colspan="7">Noch keine Planposten angelegt.</td></tr>`}</tbody></table></div>`;
+      <div class="management-table-wrap"><table class="management-table"><caption class="visually-hidden">Planpostenübersicht</caption><thead><tr><th scope="col">Bezeichnung</th><th scope="col">Richtung</th><th scope="col">Betrag heute</th><th scope="col">Rhythmus</th><th scope="col">Ziel</th><th scope="col">Status</th><th scope="col" class="table-actions">Aktion</th></tr></thead><tbody>${rows || `<tr><td colspan="7">Noch keine Planposten angelegt.</td></tr>`}</tbody></table></div>`;
   }
 
   _planItemsTemplate() {

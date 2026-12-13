@@ -122,6 +122,15 @@ def _load_sensor_module():
 
 
 class ReminderEntityTests(unittest.TestCase):
+    def test_planning_warning_tracks_refreshed_coordinator(self):
+        module = _load_binary_sensor_module()
+        coordinator = SimpleNamespace(data={})
+        sensor = module.PlanningWarning(coordinator, "entry", "payment_due", "Zahlung fällig")
+        self.assertFalse(sensor.is_on)
+        coordinator.data = {"warnings": {"payment_due": {"active": True, "count": 2}}}
+        self.assertTrue(sensor.is_on)
+        self.assertEqual(sensor.extra_state_attributes["count"], 2)
+
     def test_binary_sensor_is_on_for_due_active_profiles_only(self):
         module = _load_binary_sensor_module()
         today = date.today()
@@ -216,7 +225,7 @@ class FinanceSensorContractTests(unittest.TestCase):
                             {"booking_date": "2026-09-04", "amount": -25, "status": "unresolved"},
                         ],
                     },
-                    "2026-09",
+                    "2026-09", today=date(2026, 9, 1),
                 )
             }
         )
@@ -232,9 +241,9 @@ class FinanceSensorContractTests(unittest.TestCase):
         self.assertEqual(income.native_value, 1200.0)
         self.assertEqual(expenses.native_value, 300.0)
         self.assertEqual(savings.native_value, 100.0)
-        self.assertEqual(forecast.native_value, 1575.0)
+        self.assertEqual(forecast.native_value, 1600.0)
         self.assertEqual(unresolved.native_value, 25.0)
-        self.assertEqual(balance.native_value, 775.0)
+        self.assertEqual(balance.native_value, 800.0)
         self.assertEqual(payment.native_value, date(2026, 9, 30))
         self.assertEqual(payment._attr_device_class, module.SensorDeviceClass.DATE)
 

@@ -14,6 +14,7 @@ import zipfile
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
+from . import planning
 from .const import DOMAIN
 from .core import (
     Booking,
@@ -27,6 +28,7 @@ from .core import (
     ensure_account,
     feed_profile_forecast,
     normalize_account_reference,
+    open_bookings,
     overview_breakdown,
     overview_details,
     overview_report,
@@ -75,6 +77,7 @@ _OPAQUE_ID_PATTERN = re.compile(
     r"catalog-(?:category|area|project)-[0-9a-f]{16})"
 )
 _OPAQUE_ID_FIELDS = frozenset({
+    "plan_item_id", "transfer_id", "suggestion",
     "id", "rule_id", "account_id", "booking_id", "category_id", "area_id",
     "project_id", "parent_id", "pet_id", "feed_profile_id", "conflicts", "conflict_rule_ids", "duplicate_of",
 })
@@ -1011,6 +1014,7 @@ def _materialize_plan_item(
         "id": item_id,
         **values,
         "amount": amount,
+        "amounts": values.get("amounts", [{"valid_from": None, "amount": amount}]),
         "remaining_amount": amount,
         "normalized_monthly": monthly,
         "annual_amount": annual,
@@ -1080,8 +1084,7 @@ def _overview(
         return result
 
     month_value = month or date.today().strftime("%Y-%m")
-    bookings = [item for item in data.get("bookings", []) if isinstance(item, dict)]
-    unresolved = [item for item in bookings if item.get("status") != "resolved"]
+    unresolved = open_bookings(data, month_value)
     values = overview_values(data, month_value)
     return {
         "demo": False,
@@ -1090,6 +1093,45 @@ def _overview(
         **overview_details(data, month_value, category_grouping=category_grouping),
         "last_unresolved": unresolved[-1] if unresolved else None,
     }
+
+
+class PlanningView(HomeAssistantView):
+    """Serve masked planning data and validate explicit user decisions."""
+
+    url = "/api/finanzplaner/planning"
+    name = "api:finanzplaner:planning"
+    requires_auth = True
+
+    async def get(self, request: web.Request) -> web.Response:
+        coordinator = _coordinator(request.app["hass"])
+        if coordinator is None:
+            raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
+        month = request.query.get("month", date.today().strftime("%Y-%m"))
+        try:
+            result = planning.workspace(coordinator.store.data, month, date.today())
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        return self.json(_response_payload(result))
+
+    async def post(self, request: web.Request) -> web.Response:
+        coordinator = _coordinator(request.app["hass"])
+        if coordinator is None:
+            raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError) as exc:
+            raise web.HTTPBadRequest(text="Ungültige Planungsdaten.") from exc
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(text="Bitte eine Planungsaktion angeben.")
+        try:
+            if payload.get("action") == "detect":
+                return self.json(_response_payload(planning.detect_start(coordinator.store.data, payload)))
+            planning.apply_action(coordinator.store.data, payload, date.today())
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        await coordinator.store.async_save()
+        await coordinator.async_refresh_data()
+        return self.json({"saved": True})
 
 
 class OverviewView(HomeAssistantView):
@@ -1919,6 +1961,13 @@ class PlanItemView(HomeAssistantView):
             raise web.HTTPBadRequest(text="Die Planpostendaten müssen ein Objekt sein.")
         try:
             payload = _catalog_link_payload(coordinator, payload, allow_archived=True)
+            if item.get("amounts") and "amounts" not in payload:
+                if "amount" in payload and len(item["amounts"]) > 1:
+                    raise ValueError("Bitte die gesamte Betragshistorie bearbeiten.")
+                if "amount" not in payload:
+                    payload["amounts"] = item["amounts"]
+                else:
+                    payload["amounts"] = [{**item["amounts"][0], "amount": payload["amount"]}]
             values = validate_plan_item_payload(
                 {**_plan_item_draft(item), **payload},
                 _valid_plan_targets(request.app["hass"]),
@@ -1927,6 +1976,11 @@ class PlanItemView(HomeAssistantView):
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
+        if item.get("direction") != values["direction"] and (
+            any(row.get("plan_item_id") == plan_item_id for row in coordinator.store.data.get("bookings", []))
+            or any(goal.get("plan_item_id") == plan_item_id for goal in coordinator.store.data.get("goals", []))
+        ):
+            raise web.HTTPBadRequest(text="Bitte zuerst verknüpfte Buchungen oder Sparziele lösen.")
         item.update(
             _materialize_plan_item(
                 values,
@@ -2695,6 +2749,9 @@ class BookingDeleteView(HomeAssistantView):
             raise web.HTTPNotFound(text="Eine oder mehrere Buchungen wurden nicht gefunden.")
 
         requested_id_set = set(requested_ids)
+        for booking in stored_bookings:
+            if isinstance(booking, dict) and booking.get("transfer_id") in requested_id_set:
+                booking.pop("transfer_id")
         coordinator.store.data["bookings"] = [
             booking
             for booking in stored_bookings
@@ -2910,6 +2967,14 @@ class BookingUnresolveView(HomeAssistantView):
             raise web.HTTPNotFound(text="Buchung nicht gefunden.")
         if booking.get("status") != "resolved":
             raise web.HTTPBadRequest(text="Die Buchung ist noch nicht übernommen.")
+        booking.pop("plan_item_id", None)
+        booking.pop("settled", None)
+        booking.pop("saving_payment", None)
+        peer = booking.pop("transfer_id", None)
+        if peer:
+            for other in coordinator.store.data["bookings"]:
+                if other.get("id") == peer:
+                    other.pop("transfer_id", None)
         booking["allocations"] = []
         booking["matched_rule"] = None
         booking["status"] = "unresolved"

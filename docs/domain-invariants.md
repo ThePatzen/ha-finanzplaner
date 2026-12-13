@@ -10,8 +10,10 @@ Payload- und Importtests, insbesondere `tests/test_account_payloads.py` und
 
 ## 2. Persistenz
 
-Schemaänderungen erfordern eine Migration und Regressionstestabdeckung. Ein
-Reload in Version 2 bewahrt stabile IDs und historische Snapshots. Direkte
+Schemaänderungen erfordern eine Migration und Regressionstestabdeckung. Beim
+Wechsel auf Version 3 behalten bestehende Kontoverknüpfungen, IDs und
+Snapshots ihre Bedeutung. Bestehende Planbeträge erhalten einen ersten
+Eintrag ohne Stichtag. Neue Beträge gelten ab ihrem jeweiligen Stichtag. Direkte
 Änderungen an Home-Assistant-`.storage`-Dateien sind verboten. Maßgebliche
 Stellen sind `storage.py`, `core.py` und `tests/test_accounts_and_migration.py`.
 
@@ -42,7 +44,16 @@ Nur gültige, eindeutige Treffer mit höchster Priorität dürfen automatisch
 `core.py` und `http.py`; fokussierte Abdeckung bieten `tests/test_rules.py` und
 `tests/test_rule_payloads.py`.
 
-## 7. Releasesemantik
+## 7. Planung
+
+Nur übernommene externe Buchungen zählen zum Haushalts-Ist. Ungeklärte
+Beträge werden je Monat absolut summiert. Duplikate bleiben separat prüfbar.
+Eine Bestätigung reduziert nur die offene Zahlung im Buchungsmonat, niemals
+den wiederkehrenden Planbetrag. Eine Umbuchung braucht zwei unterschiedliche
+Konten und betragsgleiche Gegenbuchungen. Ihre Wirkung auf beide Kontostände
+bleibt erhalten. Die Erkennung des ersten Buchungsdatums ist rein lesend.
+
+## 8. Releasesemantik
 
 Version, `CHANGELOG.md` und Git-Tag bewegen sich nur nach ausdrücklicher
 Releasefreigabe gemeinsam. Die genaue Reihenfolge steht in

@@ -48,6 +48,10 @@ Mit Version 0.3.2 verbessert:
 Zusätzlich enthalten:
 
 - eigene Planposten-Verwaltung mit Einnahmen, Ausgaben und Rücklagen
+- Betragshistorie je Planposten mit manuellem Stichtag oder Erkennung der ersten betrags- und richtungsgleichen Buchung
+- bestätigter monatlicher Plan-Ist-Abgleich mit Teilzahlungen und internen Umbuchungen
+- Zahlungskalender, Kontostände, 30-Tage-Liquiditätsvorschau, Sparziele, Jahresszenarien, Energie- und PV-Auswertung
+- HA-Warnsignale für fällige Zahlungen und überschrittenes Ausgabenbudget
 - wiederkehrende und einmalige Planungen mit Fälligkeit und Gültigkeitszeitraum
 - authentifizierte Planposten-API mit reversibler Archivierung
 - lokale Tierprofile mit stabilem Schlüssel, optionalem Tier-Typ und reversibler Archivierung

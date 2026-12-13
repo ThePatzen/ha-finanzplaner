@@ -1,4 +1,4 @@
-"""Home Assistant reminder state for planned feed purchases."""
+"""Home Assistant reminders for feed purchases and household planning."""
 
 from __future__ import annotations
 
@@ -16,10 +16,33 @@ _REMINDER_STATUSES = frozenset({"due_soon", "due", "overdue"})
 
 
 async def async_setup_entry(hass: Any, entry: Any, async_add_entities: Any) -> None:
-    """Expose one aggregate reminder entity for all active feed profiles."""
+    """Expose aggregate signals without sending notifications."""
 
     coordinator: FinanzplanerCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([FeedPurchaseDueSensor(coordinator, entry.entry_id)])
+    async_add_entities([
+        FeedPurchaseDueSensor(coordinator, entry.entry_id),
+        PlanningWarning(coordinator, entry.entry_id, "payment_due", "Zahlung fällig"),
+        PlanningWarning(coordinator, entry.entry_id, "over_budget", "Ausgabenbudget überschritten"),
+    ])
+
+
+class PlanningWarning(CoordinatorEntity[FinanzplanerCoordinator], BinarySensorEntity):
+    _attr_has_entity_name = True
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator, entry_id, key, name):
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_name = name
+        self._attr_unique_id = f"{entry_id}_{key}"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.extra_state_attributes.get("active"))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return (self.coordinator.data or {}).get("warnings", {}).get(self._key, {})
 
 
 class FeedPurchaseDueSensor(CoordinatorEntity[FinanzplanerCoordinator], BinarySensorEntity):

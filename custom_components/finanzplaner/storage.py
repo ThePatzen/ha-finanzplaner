@@ -33,6 +33,8 @@ def empty_data(household_name: str = DEFAULT_HOUSEHOLD_NAME) -> dict[str, Any]:
         "original_uploads": [],
         "imports": [],
         "rules": [],
+        "goals": [],
+        "scenarios": [],
     }
 
 
@@ -204,6 +206,7 @@ def _normalize_plan_items(
             item["id"] = f"plan-item-{hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]}"
         item.setdefault("active", True)
         item.setdefault("remaining_amount", item.get("amount", 0))
+        item.setdefault("amounts", [{"valid_from": None, "amount": item.get("amount", 0)}])
         item.setdefault("frequency_months", 1)
         item.setdefault("category", None)
         item.setdefault("category_id", None)
@@ -553,7 +556,10 @@ def rename_catalog_references(
 def migrate_store_data(
     stored: dict[str, object] | None, household_name: str
 ) -> dict[str, object]:
-    """Migrate version-one data to the current schema without persisting it."""
+    """Upgrade legacy data without rewriting explicit v2 account links."""
+
+    if isinstance(stored, dict) and stored.get("version") in (2, STORAGE_VERSION):
+        return normalize_current_store_data(stored, household_name)
 
     data: dict[str, Any] = deepcopy(empty_data(household_name))
     if isinstance(stored, dict):
@@ -713,6 +719,8 @@ class FinanceStore:
                 old_minor_version: int,
                 old_data: dict[str, object],
             ) -> dict[str, object]:
+                if old_major_version == 2:
+                    return normalize_current_store_data(old_data, household_name)
                 if old_major_version != 1:
                     raise NotImplementedError(
                         f"Unsupported store major version: {old_major_version}"

@@ -51,6 +51,7 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
         OverviewView,
         PetView,
         PetsView,
+        PlanningView,
         PlanItemView,
         PlanItemsView,
         PersonsView,
@@ -67,6 +68,7 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
     hass.data.setdefault(DOMAIN, {})
     hass.http.register_view(OverviewView)
     hass.http.register_view(OverviewBreakdownView)
+    hass.http.register_view(PlanningView)
     hass.http.register_view(PlanItemsView)
     hass.http.register_view(PlanItemView)
     hass.http.register_view(PersonsView)

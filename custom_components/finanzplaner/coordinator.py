@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DOMAIN
 from .core import overview_values
+from .planning import warnings
 from .importers.excel_template import ExcelImportPreview
 from .storage import FinanceStore
 
@@ -34,8 +35,9 @@ class FinanzplanerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data = await self.store.async_load()
         # Keep the derived values in the coordinator snapshot so sensors and
         # API consumers use the same calculation without persisting a cache.
-        data["overview"] = overview_values(data, date.today().strftime("%Y-%m"))
-        return data
+        today = date.today()
+        overview = overview_values(data, today.strftime("%Y-%m"), today=today)
+        return {**data, "overview": overview, "warnings": warnings(data, today, overview)}
 
     async def async_refresh_data(self) -> None:
         await self.async_request_refresh()

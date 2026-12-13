@@ -56,7 +56,7 @@ class AccountsAndMigrationTests(unittest.TestCase):
             "Testhaushalt",
         )
 
-        self.assertEqual(migrated["version"], 2)
+        self.assertEqual(migrated["version"], 3)
         self.assertEqual(len(migrated["accounts"]), 1)
         self.assertEqual(
             migrated["bookings"][0]["account_id"],
@@ -154,7 +154,7 @@ class AccountsAndMigrationTests(unittest.TestCase):
             store = FinanceStore(object(), "Testhaushalt")
             loaded = asyncio.run(store.async_load())
 
-        self.assertEqual(loaded["version"], 2)
+        self.assertEqual(loaded["version"], 3)
 
     def test_finance_store_normalizes_v2_without_rewriting_historical_account_links(self):
         current_data = {

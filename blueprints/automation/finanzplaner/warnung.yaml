@@ -1,0 +1,38 @@
+blueprint:
+  name: Finanzplaner – Zahlung oder Budget prüfen
+  description: >
+    Führt beim Einschalten eines Finanzplaner-Warnsignals und täglich zur
+    gewählten Uhrzeit eine eigene Aktion aus, solange die Warnung aktiv ist.
+    Für jede Warnung eine eigene Automation anlegen.
+  domain: automation
+  input:
+    signal:
+      name: Warnsignal
+      description: Zahlung fällig oder Ausgabenbudget überschritten
+      selector:
+        entity:
+          filter:
+            - integration: finanzplaner
+              domain: binary_sensor
+    reminder_time:
+      name: Tägliche Erinnerung
+      default: "09:00:00"
+      selector:
+        time: {}
+    response:
+      name: Aktion bei aktiver Warnung
+      selector:
+        action: {}
+mode: single
+trigger:
+  - platform: state
+    entity_id: !input signal
+    from: "off"
+    to: "on"
+  - platform: time
+    at: !input reminder_time
+condition:
+  - condition: state
+    entity_id: !input signal
+    state: "on"
+action: !input response

@@ -37,6 +37,8 @@ Benutzeraktionen werden im Panel-State verarbeitet, durch die Helfer in
 ## 6. Risikoreiche Dateien und Verantwortlichkeiten
 
 - `custom_components/finanzplaner/core.py`: fachliche Kernlogik und zentrale Geschäftsabläufe
+- `custom_components/finanzplaner/planning.py`: Zahlungsabgleich, Liquidität, Sparziele, Szenarien, Energie und Warnungen
+- `custom_components/finanzplaner/frontend/planning-ui.mjs`: Planungsansichten und Betragshistorie
 - `custom_components/finanzplaner/storage.py`: lokales Persistenzmodell, Laden, Speichern und Migrationen
 - `custom_components/finanzplaner/http.py`: authentifizierte HTTP-Views und API-Grenzen
 - `custom_components/finanzplaner/coordinator.py`: Aktualisierung und Bereitstellung des Integrationszustands

@@ -133,6 +133,35 @@ class BookingHistoryReportsTests(unittest.TestCase):
         self.http.FinanzplanerCoordinator = Coordinator
         self.hass = Hass(self.coordinator)
 
+    def test_planning_read_and_detection_are_masked_and_never_save(self):
+        view = self.http.PlanningView()
+        self.assertTrue(view.requires_auth)
+        data = self.coordinator.store.data
+        before = deepcopy(data)
+        result = asyncio.run(view.get(Request(self.hass, {"month": "2026-01"})))
+        self.assertNotIn("source_data", str(result))
+        self.assertNotIn("secret", str(result))
+        detected = asyncio.run(view.post(Request(self.hass, payload={
+            "action": "detect", "amount": "12,34", "direction": "expense",
+        })))
+        self.assertEqual(detected["match"]["date"], "2026-01-10")
+        self.assertNotIn("source_data", detected["match"])
+        self.assertEqual(self.coordinator.store.saves, 0)
+        self.assertEqual(before, data)
+
+    def test_planning_confirmation_saves_and_unresolve_detaches(self):
+        data = self.coordinator.store.data
+        data["plan_items"] = [{"id": "p", "name": "Rent", "amount": 12.34, "direction": "expense"}]
+        view = self.http.PlanningView()
+        asyncio.run(view.post(Request(self.hass, payload={
+            "action": "link", "plan_item_id": "p", "booking_id": "booking-1",
+        })))
+        self.assertEqual(data["bookings"][0]["plan_item_id"], "p")
+        self.assertEqual(self.coordinator.store.saves, 1)
+        self.assertEqual(self.coordinator.refreshes, 1)
+        asyncio.run(self.http.BookingUnresolveView().post(Request(self.hass), "booking-1"))
+        self.assertNotIn("plan_item_id", data["bookings"][0])
+
     def test_booking_history_filters_and_paginates_without_exposing_source_bytes(self):
         response = asyncio.run(self.http.BookingHistoryView().get(
             Request(self.hass, {"q": "rent", "status": "resolved", "limit": "1"})

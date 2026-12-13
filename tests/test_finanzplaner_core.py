@@ -193,19 +193,19 @@ class ForecastTests(unittest.TestCase):
                     {"booking_date": "2026-08-31", "amount": -500, "status": "resolved"},
                 ],
             },
-            "2026-09",
+            "2026-09", today=date(2026, 9, 1),
         )
 
         self.assertEqual(overview["planned_balance"], 120.0)
-        self.assertEqual(overview["actual_balance"], -110.0)
+        self.assertEqual(overview["actual_balance"], -100.0)
         self.assertEqual(overview["unresolved_bookings"], 1)
         self.assertEqual(overview["unresolved_total"], 10.0)
 
         self.assertEqual(overview["planned_income"], 200.0)
         self.assertEqual(overview["planned_expenses"], 40.0)
         self.assertEqual(overview["planned_savings"], 40.0)
-        self.assertEqual(overview["forecast"], -170.0)
-        self.assertEqual(overview["household_balance"], -110.0)
+        self.assertEqual(overview["forecast"], -160.0)
+        self.assertEqual(overview["household_balance"], -100.0)
         self.assertEqual(overview["next_major_payment"], "2026-09-20")
 
     def test_overview_uses_unresolved_total_as_the_open_amount_contract(self):
@@ -322,12 +322,11 @@ class ForecastTests(unittest.TestCase):
         })
         self.assertEqual(details["categories"][0]["name"], "Futter")
         self.assertEqual(details["categories"][0]["plan"], -100.0)
-        self.assertEqual(details["areas"][1]["name"], "Nicht zugeordnet")
-        self.assertEqual(details["areas"][1]["actual"], -5.0)
-        self.assertEqual(details["household"]["expenses"], -35.0)
+        self.assertEqual(len(details["areas"]), 1)
+        self.assertEqual(details["household"]["expenses"], -30.0)
         self.assertEqual(details["trend"]["planned"][-1], -100.0)
-        self.assertEqual(details["trend"]["actual"][-1], -35.0)
-        self.assertEqual(details["trend"]["forecast"][-1], -135.0)
+        self.assertEqual(details["trend"]["actual"][-1], -30.0)
+        self.assertEqual(details["trend"]["forecast"][-1], -130.0)
         self.assertEqual(details["trend"]["today_index"], 3)
 
     def test_overview_comparison_exposes_plan_forecast_actual_and_variances(self):
