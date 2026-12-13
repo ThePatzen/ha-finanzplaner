@@ -65,6 +65,16 @@ scripts/check-full
 Beispiel `tests/test_rules.py`. Die Auswahl der Befehle richtet sich
 nach `docs/workflows/testing.md`.
 
+## GitHub und Freigaben
+
 GitHub-Befehle, Pushes, Tags und Release-Veröffentlichungen benötigen eine
-explizite Freigabe. Die Release-Reihenfolge steht in
+explizite Freigabe. Das autorisierte GitHub-Ziel für dieses Projekt ist
+`ThePatzen/ha-finanzplaner`. Mit „commit und push“ erlaubt der Benutzer
+ausdrücklich, die zur Aufgabe gehörenden Änderungen auf dem aktuellen Branch
+zu committen und diesen Branch unter demselben Namen dorthin zu pushen.
+Vor dem Push prüfen, ob die Push-URL von `origin` auf dieses Repository verweist.
+Private Finanzdaten bleiben ausgeschlossen.
+
+Tags und Release-Veröffentlichungen benötigen weiterhin eine gesonderte
+Freigabe. Die Release-Reihenfolge steht in
 [docs/workflows/release.md](docs/workflows/release.md).
