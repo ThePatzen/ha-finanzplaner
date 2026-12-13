@@ -290,7 +290,11 @@ class RuleViewTests(unittest.TestCase):
             types.SimpleNamespace(domain="person", entity_id="person.alex"),
             types.SimpleNamespace(domain="light", entity_id="light.kitchen"),
         ]
+        async def run_job(job):
+            return job()
+
         hass = types.SimpleNamespace(
+            async_add_executor_job=run_job,
             data={DOMAIN: {"entry": self.coordinator}},
             states=types.SimpleNamespace(async_all=lambda: states),
         )
@@ -636,6 +640,49 @@ class RuleViewTests(unittest.TestCase):
         rules = {rule["id"]: rule for rule in result["rules"]}
         self.assertEqual(rules["rule-1"]["conflict_rule_ids"], ["rule-2"])
         self.assertEqual(rules["rule-2"]["conflict_rule_ids"], ["rule-1"])
+
+    def test_open_bookings_expose_cross_field_conflicts_in_history_and_rules(self):
+        data = self.coordinator.store.data
+        recipient = data["rules"][0]
+        purpose = dict(
+            recipient, id="rule-2", label="Wocheneinkauf",
+            counterparty=None, purpose_contains="Einkauf",
+        )
+        data["rules"].append(purpose)
+        booking = {
+            "id": "first", "booking_date": "2026-01-02", "status": "unresolved",
+            "account_id": "account-1", "counterparty": "Supermarkt Nord",
+            "purpose": "EINKAUF Filiale", "amount": -15, "allocations": [],
+        }
+        data["bookings"] = [
+            booking, dict(booking, id="second"),
+            dict(booking, id="duplicate", status="duplicate"),
+            dict(booking, id="resolved", status="resolved"),
+            dict(booking, id="other", purpose="Sonstiges"),
+        ]
+        before = deepcopy(data)
+        request = self._request()
+        request.query = {"status": "open", "offset": "1", "limit": "2"}
+        history = asyncio.run(self.http.BookingHistoryView().get(request))
+        self.assertEqual(history["total"], 4)
+        second, duplicate = history["bookings"]
+        self.assertEqual(second["status"], "unresolved")
+        self.assertEqual(second["conflicts"], ["rule-1", "rule-2"])
+        self.assertNotIn("conflicts", duplicate)
+
+        rules = asyncio.run(self.http.RulesView().get(request))["rules"]
+        self.assertEqual(rules[0]["conflict_rule_ids"], ["rule-2"])
+        self.assertEqual(rules[1]["conflict_rule_ids"], ["rule-1"])
+        self.assertEqual([rule["open_conflict_count"] for rule in rules], [2, 2])
+        self.assertEqual(data, before)
+        self.assertEqual(self.coordinator.store.save_count, 0)
+
+        data["rules"].append(dict(recipient, id="winner", priority=101))
+        rules = asyncio.run(self.http.RulesView().get(request))["rules"]
+        self.assertTrue(all(not rule["conflict_rule_ids"] for rule in rules))
+        self.assertTrue(all(rule["open_conflict_count"] == 0 for rule in rules))
+        history = asyncio.run(self.http.BookingHistoryView().get(request))
+        self.assertNotIn("conflicts", history["bookings"][0])
 
     def test_rule_conditions_round_trip_and_counterparty_account_is_masked(self):
         payload = self._valid_rule_payload()

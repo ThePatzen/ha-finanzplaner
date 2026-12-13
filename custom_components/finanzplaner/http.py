@@ -777,6 +777,45 @@ def _rule_list(coordinator: FinanzplanerCoordinator) -> list[dict[str, object]]:
     return rules if isinstance(rules, list) else []
 
 
+async def _open_booking_conflicts(
+    coordinator: FinanzplanerCoordinator,
+    hass: Any,
+    bookings: list[dict[str, Any]],
+) -> dict[str, list[str]]:
+    """Evaluate the same winning rules as the importer, without saving allocations."""
+    rules = list(_rule_list(coordinator))
+    if len(rules) < 2:
+        return {}
+    pending = [
+        dict(booking)
+        for booking in bookings
+        if isinstance(booking, dict)
+        and booking.get("status") == "unresolved"
+        and isinstance(booking.get("id"), str)
+    ]
+    if not pending:
+        return {}
+    accounts = _rule_accounts(coordinator)
+    catalogs = _rule_catalogs(coordinator)
+    pets = _pet_records(coordinator)
+    targets = _valid_plan_targets(hass)
+
+    def evaluate() -> dict[str, list[str]]:
+        conflicts = {}
+        for booking in pending:
+            result = rule_suggestion(
+                booking, rules, accounts=accounts, valid_targets=targets,
+                catalogs=catalogs, pets=pets,
+            )
+            ids = result.get("conflicts")
+            if result["status"] == "conflict" and isinstance(ids, list):
+                conflicts[booking["id"]] = ids
+        return conflicts
+
+    # A full rule overview can compare thousands of bookings on one request.
+    return await hass.async_add_executor_job(evaluate)
+
+
 def _append_rule(
     coordinator: FinanzplanerCoordinator, rule: dict[str, object]
 ) -> None:
@@ -2024,24 +2063,31 @@ class RulesView(HomeAssistantView):
         if coordinator is None:
             return self.json({"rules": []})
         accounts = _rule_accounts(coordinator)
-        conflict_index = rule_conflict_index(_rule_list(coordinator))
-        return self.json(
-            _response_payload(
-                {
-                    "rules": [
-                        rule_payload(
-                            rule,
-                            accounts.get(rule.get("account_id"))
-                            if isinstance(rule.get("account_id"), str)
-                            else None,
-                            conflict_index.get(str(rule.get("id")), []),
-                        )
-                        for rule in _rule_list(coordinator)
-                        if isinstance(rule, dict)
-                    ]
-                }
-            )
+        rules = _rule_list(coordinator)
+        partners = {
+            rule_id: set(ids) for rule_id, ids in rule_conflict_index(rules).items()
+        }
+        conflicts = await _open_booking_conflicts(
+            coordinator, request.app["hass"], coordinator.store.data.get("bookings", [])
         )
+        counts: dict[str, int] = {}
+        for ids in conflicts.values():
+            group = set(ids)
+            for rule_id in group:
+                partners.setdefault(rule_id, set()).update(group - {rule_id})
+                counts[rule_id] = counts.get(rule_id, 0) + 1
+
+        projected = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            rule_id = str(rule.get("id"))
+            account_id = rule.get("account_id")
+            account = accounts.get(account_id) if isinstance(account_id, str) else None
+            payload = rule_payload(rule, account, sorted(partners.get(rule_id, ())))
+            payload["open_conflict_count"] = counts.get(rule_id, 0)
+            projected.append(payload)
+        return self.json(_response_payload({"rules": projected}))
 
     async def post(self, request: web.Request) -> web.Response:
         coordinator = _coordinator(request.app["hass"])
@@ -2598,8 +2644,17 @@ class BookingHistoryView(HomeAssistantView):
             and _booking_matches(item, request.query, accounts)
         ]
         page = matching[offset:] if limit == 0 else matching[offset:offset + limit]
+        conflicts = {}
+        if coordinator:
+            conflicts = await _open_booking_conflicts(coordinator, request.app["hass"], page)
+        projected = []
+        for item in page:
+            booking = _booking_response_projection(item, accounts, request.app["hass"])
+            if item.get("id") in conflicts:
+                booking["conflicts"] = conflicts[item["id"]]
+            projected.append(booking)
         return self.json(_response_payload({
-            "bookings": [_booking_response_projection(item, accounts, request.app["hass"]) for item in page],
+            "bookings": projected,
             "total": len(matching), "limit": limit, "offset": offset,
             "filters": {key: value for key, value in request.query.items() if key in {"q", "from", "to", "account_id", "target", "category_id", "area_id", "project_id", "status"}},
         }))

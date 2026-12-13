@@ -220,9 +220,8 @@ export function rulePayloadFromForm(form) {
 }
 
 export function conflictRuleIds(booking) {
-  return booking?.status === "conflict"
-    ? (booking.conflicts || []).map((ruleId) => ruleId)
-    : [];
+  if (booking?.status !== "unresolved" && booking?.status !== "conflict") return [];
+  return Array.isArray(booking.conflicts) ? [...booking.conflicts] : [];
 }
 
 export function ruleImportMessage(result) {

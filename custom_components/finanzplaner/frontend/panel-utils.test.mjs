@@ -761,6 +761,27 @@ test("rule overview shows conflict status and partner labels", () => {
   assert.match(markup, /Konflikt mit: Lebensmittel/);
 });
 
+test("review and rule list identify conflicts on open bookings", () => {
+  const panel = ruleTestPanel();
+  panel._rules = [
+    { id: "a", label: "Markt & Co", active: true, priority: 100, allocations: [],
+      counterparty: "Markt", conflict_rule_ids: ["b"], open_conflict_count: 2 },
+    { id: "b", label: "Einkäufe", active: true, priority: 100, allocations: [],
+      purpose_contains: "Einkauf", conflict_rule_ids: ["a"], open_conflict_count: 2 },
+  ];
+  const booking = { status: "unresolved", conflicts: ["a", "b"] };
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /Regelkonflikt/);
+  assert.match(hint, /Markt &amp; Co/);
+  assert.match(hint, /Einkäufe/);
+  assert.match(hint, /Priorität 100/);
+  assert.match(panel._rulesOverviewTemplate(), /2 offene Buchungen/);
+  assert.equal(booking.status, "unresolved");
+  panel._bookingDetail = { booking, details: { status: "unresolved", suggestion_status: "conflict" } };
+  assert.match(panel._bookingDetailDialogTemplate(), /Regelkonflikt/);
+  assert.doesNotMatch(panel._bookingRuleHintTemplate({ ...booking, status: "duplicate" }, 0), /Regelkonflikt/);
+});
+
 test("bookingHistoryRequestUrl serializes populated filters in deterministic order", () => {
   assert.equal(
     utils.bookingHistoryRequestUrl("/api/finanzplaner/bookings", {

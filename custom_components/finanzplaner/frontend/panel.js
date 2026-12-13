@@ -1503,7 +1503,10 @@ class FinanzplanerPanel extends HTMLElement {
     if (!this._bookingDetail) return '<section class="booking-detail-section"><h2 id="booking-detail-title">Buchungsdetails</h2><p id="booking-detail-description" class="booking-detail-status">Keine Buchungsdetails vorhanden.</p><div class="booking-detail-actions"><button type="button" data-booking-detail-close>Schließen</button></div></section>';
     const { booking, account, details } = this._bookingDetail;
     const bookingFields = Object.fromEntries(Object.entries(booking || {}).filter(([key]) => key !== "booking_accounts"));
-    const status = details?.status || booking?.status;
+    const storedStatus = details?.status || booking?.status;
+    const status = storedStatus === "unresolved" && details?.suggestion_status === "conflict"
+      ? "conflict"
+      : storedStatus;
     const rawMarkup = this._bookingDetailRawVisible ? '<section class="booking-detail-section"><h3>Rohdaten</h3><pre class="booking-detail-raw" data-booking-raw></pre></section>' : '';
     const legacyNotice = this._bookingDetail.source_data == null
       ? '<p class="booking-detail-legacy" role="note">Für diese Buchung fehlen Quelldaten, weil sie aus einem alten Import stammt.</p>'
@@ -5354,7 +5357,11 @@ class FinanzplanerPanel extends HTMLElement {
         const rows = [...group.rules].sort(compareRules).map((rule) => {
           const invalid = Object.keys(this._ruleValidationErrors(this._ruleDraftFromRule(rule))).length > 0;
           const conflictLabels = ruleConflictIds(rule).map((id) => this._rules.find((candidate) => String(candidate.id) === String(id))?.label || `Regel ${id}`);
-          const conflictMarkup = conflictLabels.length ? `<span class="rule-conflict-note">Konflikt mit: ${escapeHtml(conflictLabels.join(", "))}</span>` : "";
+          const count = rule.open_conflict_count;
+          const affected = count === 1 ? "1 offene Buchung" : `${count} offene Buchungen`;
+          const conflictMarkup = conflictLabels.length
+            ? `<span class="rule-conflict-note">Konflikt mit: ${escapeHtml(conflictLabels.join(", "))}</span>${count > 0 ? `<span class="rule-conflict-note">${escapeHtml(affected)}</span>` : ""}`
+            : "";
           const ruleId = String(rule.id);
           const selectionId = `rule-select-${ruleId}`;
           const selected = this._selectedRuleIds.has(ruleId);
@@ -5390,7 +5397,8 @@ class FinanzplanerPanel extends HTMLElement {
 
   _bookingRuleHintTemplate(booking, index) {
     if (booking.status === "resolved") return "";
-    const status = ruleStatusLabel(booking.status);
+    const conflictIds = conflictRuleIds(booking);
+    const status = ruleStatusLabel(conflictIds.length ? "conflict" : booking.status);
     const heading = `booking-rule-${index}`;
     if (booking.status === "duplicate") {
       return `<section class="booking-rule-hint booking-rule-hint--conflict" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}</h3><p>Diese Buchung wurde bereits importiert. Prüfe die Details und lösche sie, falls sie nicht zusätzlich übernommen werden soll.</p></section>`;
@@ -5399,9 +5407,14 @@ class FinanzplanerPanel extends HTMLElement {
       const suggestion = booking.suggestion;
       return `<section class="booking-rule-hint" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}: ${escapeHtml(suggestion.rule_label || suggestion.rule_id)}</h3><p>${escapeHtml(suggestion.reason || "Passende Regel gefunden.")}</p><ul>${(suggestion.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row))}</li>`).join("")}</ul><p>Die Übernahme füllt nur den Entwurf. Erst „Aufteilung speichern“ bestätigt die Buchung.</p><button class="table-edit-button" type="button" data-accept-suggestion="${escapeHtml(booking.id)}"${this._allocationSubmissions.has(String(booking.id)) || !suggestion.allocations?.length ? " disabled" : ""}>Vorschlag übernehmen</button></section>`;
     }
-    if (booking.status === "conflict") {
-      const rules = conflictRuleIds(booking).map((id) => this._rules.find((rule) => rule.id === id)?.label || `Regel ${id}`);
-      return `<section class="booking-rule-hint booking-rule-hint--conflict" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}</h3><p>Mehrere Regeln mit gleicher Priorität passen. Prüfe die Regeln oder teile diese Buchung manuell auf.</p><ul>${rules.map((label) => `<li>${escapeHtml(label)}</li>`).join("")}</ul><button class="table-edit-button" type="button" data-action="rules">Regeln verwalten</button></section>`;
+    if (conflictIds.length || booking.status === "conflict") {
+      const rules = conflictIds.map((id) => this._rules.find((rule) => rule.id === id));
+      const priority = rules[0]?.priority;
+      const reason = Number.isInteger(priority)
+        ? `Mehrere Regeln mit Priorität ${priority} passen zu dieser Buchung.`
+        : "Mehrere Regeln mit gleicher Priorität passen zu dieser Buchung.";
+      const labels = rules.map((rule, i) => rule?.label || `Regel ${conflictIds[i]}`);
+      return `<section class="booking-rule-hint booking-rule-hint--conflict" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}</h3><p>${reason} Ändere die Priorität einer Regel oder teile die Buchung manuell auf.</p><ul>${labels.map((label) => `<li>${escapeHtml(label)}</li>`).join("")}</ul><button class="table-edit-button" type="button" data-action="rules">Regeln verwalten</button></section>`;
     }
     return `<section class="booking-rule-hint" aria-labelledby="${heading}"><h3 id="${heading}">${escapeHtml(status)}</h3><p>${escapeHtml(booking.reason || "Bitte die Aufteilung manuell prüfen.")}</p><button class="table-edit-button" type="button" data-action="rules">Regeln verwalten</button></section>`;
   }
