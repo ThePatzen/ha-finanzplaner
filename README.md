@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.26.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.27.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -305,11 +305,25 @@ Unter **KI-Vorschläge für Buchungen** legst du den Modus für den Haushalt fes
 | **Auf Anfrage** | Wähle **KI-Vorschlag anfordern** und prüfe vor dem Bestätigen, welche Angaben an den Agenten gehen. |
 | **Automatisch** | Sobald die Prüfliste eine Seite lädt, fragt sie für geeignete Buchungen der Seite nacheinander den Agenten. Eine Bestätigung vor jeder Anfrage entfällt. |
 
-Die KI ergänzt nur offene Buchungen ohne lokalen Vorschlag. Duplikate,
+Die automatische Prüfung überspringt Buchungen mit lokalem Vorschlag.
+Mit **KI-Vorschlag anfordern** kannst du dir für diese Buchungen eine zweite
+Einschätzung holen. Beide Vorschläge bleiben sichtbar. Erkennt der
+Finanzplaner bei einem unbekannten Händler keinen geeigneten Begriff,
+wähle ein neutrales **Stichwort für Assist** wie „Tierbedarf“ und bestätige
+den Versand. Solche Buchungen werden nur einzeln auf Anfrage geprüft.
+
+**Alle offenen Buchungen mit KI prüfen** berücksichtigt alle Seiten,
+Zeiträume und Konten, auch wenn gerade ein Filter aktiv ist. Vor dem Start
+siehst du die Zahl der möglichen Anfragen und die Gründe für ausgelassene
+Buchungen. Die Sammelprüfung schließt lokale Vorschläge ein. Duplikate,
 interne Umbuchungen, Regeltreffer und Regelkonflikte bleiben ausgeschlossen.
-Fehlen geeignete Begriffe oder Kategorien, wird keine Anfrage angeboten.
-Bei einem Fehler pausiert die automatische Prüfung auf der Seite. Du kannst
-manuell zuordnen oder die Anfrage erneut starten.
+Bei fehlenden Kategorieoptionen erklärt die Prüfliste, was zu tun ist.
+
+Über der Liste siehst du den Fortschritt und die Zahl der KI-Vorschläge.
+**Prüfung stoppen** lässt die laufende Anfrage noch abschließen. Beim
+Verlassen der Prüfliste oder bei einem Fehler hält die Prüfung an. Bereits
+erhaltene Antworten bleiben beim Blättern und Filtern im geöffneten Panel
+für unveränderte Anfragen verfügbar.
 
 Der Agent darf eine vorhandene Kategorie, ein Aufteilungsmuster aus ähnlichen
 manuell bestätigten Buchungen oder die manuelle Prüfung empfehlen. Die
@@ -319,7 +333,8 @@ insbesondere die Personen, Tiere und Projekte einer Aufteilung. Erst
 
 **Datenschutz.** Je nach Agent können externe Dienste die Anfrage verarbeiten
 und Kosten entstehen. Der Finanzplaner übermittelt die Zahlungsrichtung und
-ausgewählte Begriffe aus einer festen Wortliste, zum Beispiel „Fressnapf“.
+ausgewählte Begriffe aus einer festen Wortliste, zum Beispiel „Fressnapf“,
+oder das von dir gewählte Stichwort.
 Dazu kommen Kategorieoptionen aus demselben Wortschatz und gegebenenfalls
 Prozentanteile, anonyme Zielarten, Hinweise auf Tier, Bereich oder Projekt und
 Trefferzahlen früherer Aufteilungen. Diese Angaben können Rückschlüsse auf

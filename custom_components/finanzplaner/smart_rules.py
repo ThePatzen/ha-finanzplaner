@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -75,7 +75,7 @@ def _split(booking: dict) -> str | None:
     return json.dumps(shares, sort_keys=True)
 
 
-def _samples(bookings, rules):
+def _samples(bookings, rules, reasons=None):
     active = []
     for rule in rules:
         if isinstance(rule, dict) and rule.get("active") is True:
@@ -95,6 +95,8 @@ def _samples(bookings, rules):
                 continue
             # Even invalid winners and conflicts must stay with the ordinary review flow.
             covered = [priority for group, priority in active if _matching_conditions(group, fields)]
+            if covered and reasons is not None and booking["status"] == "unresolved":
+                reasons[booking["id"]] = "rule"
             if covered and 0 not in covered:
                 continue
             split = _split(booking) if booking["status"] == "resolved" else None
@@ -247,27 +249,42 @@ def _prediction(row, neighbours, refs):
     return {**hint, "allocations": allocations} if allocations else None
 
 
-def _review_hints(rows, excluded, model, refs, terms, choices, requests):
-    pending = [row for row in rows if row.booking["status"] == "unresolved"
-               and row.booking["id"] not in excluded]
+@dataclass
+class _Review:
+    hints: dict = field(default_factory=dict)
+    requests: dict = field(default_factory=dict)
+    reasons: dict = field(default_factory=dict)
+
+
+def _review_hints(rows, excluded, model, refs, terms, choices, review):
+    pending = [row for row in rows if row.booking["status"] == "unresolved"]
     if not pending:
         return
     known = {row.fields["counterparty"].casefold() for row in rows
              if row.booking["status"] == "resolved" and row.fields["counterparty"]}
     index = NeighbourIndex((row for row in rows if row.split), model)
     for row in pending:
+        key = row.booking["id"]
+        if key in excluded and not review.hints.get(key):
+            review.reasons[key] = "excluded"
+            continue
         neighbours = index.nearest(row)
+        if choices:
+            if request := choices.prepare(row, neighbours):
+                review.requests[key] = request
+            else:
+                review.reasons[key] = "categories" if not choices.categories else "invalid"
+        if key in excluded:
+            continue
         if (row.fields["counterparty"] or "").casefold() not in known:
             hint = _prediction(row, neighbours, refs)
             if hint:
-                yield row.booking["id"], hint
+                review.hints[key] = hint
                 continue
         # A word alone must not overrule even a small set of manual assignments.
         keyword = terms.match(row.fields)
         if keyword and all(_single_category(other.split) == keyword["category_id"] for other in neighbours):
-            yield row.booking["id"], keyword
-        elif choices and (request := choices.prepare(row, neighbours)):
-            requests[row.booking["id"]] = request
+            review.hints[key] = keyword
 
 
 def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
@@ -275,7 +292,8 @@ def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
     groups = defaultdict(list)
     blocked = defaultdict(list)
     training = []
-    for row, covered in _samples(bookings, rules):
+    review = _Review()
+    for row, covered in _samples(bookings, rules, review.reasons):
         scope = row.fields["account_id"], row.fields["direction"]
         if covered:
             blocked[scope].append(row)
@@ -289,7 +307,7 @@ def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
         if len(rows) >= MIN_HITS:
             rows.sort(key=lambda row: str(row.booking.get("booking_date", "")), reverse=True)
             candidates.extend(_candidates(rows, blocked[scope], refs, model))
-    suggestions, hints = [], {}
+    suggestions = []
     available = 0
     claimed = set()
     # Never reintroduce a dismissed, conflicting or already covered suggestion.
@@ -310,18 +328,19 @@ def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
             hint = {"label": primary["rule"]["label"], "hits": primary["hits"],
                     "total": primary["total"], "allocations": allocations}
             # Contradictory matches need a manual decision, even if one ranks higher.
-            previous = hints.get(booking["id"], hint)
+            previous = review.hints.get(booking["id"], hint)
             if not previous or previous["allocations"] != allocations:
                 hint = None
-            hints[booking["id"]] = hint
+            review.hints[booking["id"]] = hint
     terms = CategoryTerms(refs["catalogs"].get("categories", []), _BANK_WORDS)
     choices = BookingChoices(refs) if booking_assist else None
-    requests = {}
     for (account_id, _), rows in groups.items():
         account = refs["accounts"].get(account_id)
         if account is not None and account.get("active") is not False:
-            hints.update(_review_hints(rows, excluded, model, refs, terms, choices, requests))
-    return {"suggestions": suggestions, "hints": {k: v for k, v in hints.items() if v},
-            "booking_requests": requests,
+            _review_hints(rows, excluded, model, refs, terms, choices, review)
+        else:
+            review.reasons.update({row.booking["id"]: "account" for row in rows if row.booking["status"] == "unresolved"})
+    return {"suggestions": suggestions, "hints": {k: v for k, v in review.hints.items() if v},
+            "booking_requests": review.requests, "assist_reasons": review.reasons,
             "training_count": len(training), "available": available,
             "model_used": model is not None, "dismissed_count": len(dismissed)}

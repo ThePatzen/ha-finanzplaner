@@ -577,7 +577,7 @@ class RuleViewTests(unittest.TestCase):
             self.assertNotIn("A1", (await self._assist_preview())["summary"])
         asyncio.run(run())
 
-    def test_booking_assist_rechecks_changes_and_skips_local_or_unsafe_cases(self):
+    def test_booking_assist_rechecks_changes_and_skips_rules_transfers_and_duplicates(self):
         async def run():
             view, options, calls, replies = self._assist_fixture()
             store = self.coordinator.store
@@ -587,13 +587,92 @@ class RuleViewTests(unittest.TestCase):
                 await view.post(self._request({**args, "confirmed": True}), "open")
             options["booking_assist_mode"] = "automatic"
             row = store.data["bookings"][0]
-            for changes in ({"counterparty": "Erika", "purpose": "SEPA 1234"},
-                            {"purpose": "Tierfutter Erika"}, {"counterparty": "Supermarkt"},
+            for changes in ({"counterparty": "Supermarkt"},
                             {"transfer_id": "t"}, {"duplicate_of": "x"}):
                 store.data["bookings"] = [{**row, **changes}]
                 await store.async_save()
                 self.assertIsNone(await self._assist_preview())
             self.assertEqual(len(calls), 1)
+        asyncio.run(run())
+
+    def test_assist_review_offers_confirmed_topic_instead_of_unknown_names(self):
+        async def run():
+            view, options, calls, replies = self._assist_fixture("automatic")
+            data = self.coordinator.store.data
+            data["bookings"][0].update(counterparty="Erika Müller", purpose="SEPA 1234")
+            preview = await self._assist_preview()
+            self.assertTrue(preview["needs_topic"])
+            for payload in ({}, {"topic": "Tierbedarf"}, {"topic": "Erika", "confirmed": True}):
+                with self.assertRaises(self.bad_request):
+                    await view.post(self._request({**preview, **payload}), "open")
+            self.assertFalse(calls)
+            replies.append("K1")
+            result = await view.post(self._request({**preview, "confirmed": True, "topic": "Tierbedarf"}), "open")
+            self.assertEqual(result["suggestion"]["category_id"], "category-groceries")
+            self.assertIn("Tierbedarf", calls[0]["text"])
+            for secret in ("Erika", "Müller", "SEPA", "1234"):
+                self.assertNotIn(secret, calls[0]["text"])
+            self.assertEqual(self.coordinator.store.save_count, 0)
+        asyncio.run(run())
+
+    def test_assist_queue_crosses_pages_excludes_blocked_bookings_and_keeps_text_private(self):
+        async def run():
+            view, options, calls, replies = self._assist_fixture("automatic")
+            data = self.coordinator.store.data
+            row = data["bookings"][0]
+            data["bookings"] = [
+                {**row, "id": "compound", "counterparty": "Alpenapotheke", "purpose": "PARKING4582 AMZN"},
+                {**row, "id": "local", "purpose": "Tierfutter Erika", "booking_date": "2024-12-01"},
+                {**row, "id": "manual", "counterparty": "Test", "purpose": "SEPA"},
+                {**row, "id": "duplicate", "status": "duplicate", "duplicate_of": "local"},
+                {**row, "id": "transfer", "transfer_id": "t"},
+                {**row, "id": "rule", "counterparty": "Supermarkt"},
+                {**row, "id": "missing", "account_id": None},
+                {**row, "id": "inactive", "account_id": "inactive"},
+                {**row, "id": "usd", "currency": "USD"},
+            ]
+            data["accounts"].append({"id": "inactive", "active": False})
+            request = self._request()
+            request.query = {"assist_queue": "1", "offset": "5", "limit": "1", "q": "unknown", "status": "resolved"}
+            history = self.http.BookingHistoryView()
+            queue = await history.get(request)
+            self.assertEqual([item["id"] for item in queue["queue"]], ["compound", "local"])
+            self.assertEqual(queue["total"], 9)
+            self.assertEqual(queue["skipped"], {"topic": 1, "duplicate": 1, "rule": 1,
+                                                "transfer": 1, "account": 2, "currency": 1})
+            self.assertNotIn("Erika", str(queue))
+            self.assertNotIn("summary", str(queue))
+            self.assertFalse(calls)
+            request.query = {"status": "open"}
+            page = await history.get(request)
+            compound, local, manual = page["bookings"][:3]
+            self.assertIn("Apotheke", compound["assist_request"]["summary"])
+            self.assertIn("Parken, Amazon", compound["assist_request"]["summary"])
+            self.assertNotIn("4582", compound["assist_request"]["summary"])
+            self.assertNotIn("Alpen", compound["assist_request"]["summary"])
+            self.assertTrue(manual["assist_request"]["needs_topic"])
+            self.assertEqual(local["smart_suggestion"]["source"], "keyword")
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request(local["assist_request"]), "local")
+            self.assertFalse(calls)
+            replies.append("K1")
+            await view.post(self._request({**local["assist_request"], "confirmed": True}), "local")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.coordinator.store.save_count, 0)
+        asyncio.run(run())
+
+    def test_assist_reasons_explain_unavailable_categories_and_analysis_errors(self):
+        async def run():
+            view, options, calls, replies = self._assist_fixture("automatic")
+            self.coordinator.store.data["catalogs"]["categories"] = []
+            request = self._request()
+            request.query = {"status": "open"}
+            history = self.http.BookingHistoryView()
+            self.assertEqual((await history.get(request))["bookings"][0]["assist_reason"], "categories")
+            with patch.object(self.http, "_rule_analysis", side_effect=ValueError("test")):
+                with self.assertLogs(self.http.__name__, level="WARNING"):
+                    self.assertEqual((await history.get(request))["bookings"][0]["assist_reason"], "analysis")
+            self.assertFalse(calls)
         asyncio.run(run())
 
     def test_optional_assist_only_receives_aggregate_statistics_and_cannot_create_rules(self):

@@ -1399,6 +1399,96 @@ test("automatic Assist skips local hints and conflicts, serializes and pauses af
   assert.equal(panel._allocationDrafts.size, 0);
 });
 
+test("an unknown merchant requires a confirmed neutral topic and is skipped by automation", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("unknown", "automatic");
+  Object.assign(booking.assist_request, { needs_topic: true, summary: "Ausgabe\nK1 Tierfutter" });
+  panel._bookingAssist = { mode: "automatic" };
+  panel._assistTopics = ["Tierbedarf"];
+  panel._bookings = [booking];
+  const sent = [];
+  panel._fetch = async (_url, data) => {
+    sent.push(JSON.parse(data.body));
+    return Response.json({ suggestion: null });
+  };
+  panel._requestConfirmation = async (text) => text.includes("Stichwort: Tierbedarf");
+  assert.match(panel._bookingRuleHintTemplate(booking, 0), /data-assist-topic/);
+  assert.match(panel._bookingRuleHintTemplate(booking, 0), /disabled>KI-Vorschlag anfordern/);
+  await panel._runAutomaticAssist();
+  await panel._askBookingAssist(booking);
+  assert.equal(sent.length, 0);
+  assert.match(panel._assistProgressTemplate(), /einer Buchung ein Stichwort/);
+  booking.assistTopic = "Tierbedarf";
+  await panel._askBookingAssist(booking);
+  assert.equal(sent[0].topic, "Tierbedarf");
+  assert.equal(sent[0].confirmed, true);
+  const blocked = panel._bookingRuleHintTemplate({ id: "x", status: "unresolved", assist_reason: "categories" }, 1);
+  assert.match(blocked, /aktive Kategorie/);
+  assert.match(blocked, /disabled>KI-Vorschlag/);
+});
+
+test("review all confirms unfiltered counts, preserves both recommendations and restores off-page results", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  panel._bookingAssist = { mode: "manual", agent: "conversation.codex_assist" };
+  panel._catalogs.categories = [{ id: "food", label: "Tierfutter" }, { id: "fuel", label: "Tanken" }];
+  const first = assistBooking("a");
+  first.smart_suggestion = { source: "keyword", term: "Diesel", field: "purpose", category_id: "fuel" };
+  panel._bookings = [first];
+  const draft = [{ target: "household", amount: 42 }];
+  panel._allocationDrafts.set("a", draft);
+  const posts = [];
+  panel._fetch = async (url, options) => {
+    if (!options) {
+      assert.equal(url, "/api/finanzplaner/bookings?assist_queue=1");
+      return Response.json({ assist: panel._bookingAssist, total: 3, skipped: { topic: 1 },
+        queue: ["a", "b"].map((id) => ({ id, revision: "preview" })) });
+    }
+    assert.equal(JSON.parse(options.body).confirmed, true);
+    posts.push(url);
+    return Response.json({ suggestion: { source: "assist", category_id: "food" } });
+  };
+  panel._requestConfirmation = async () => false;
+  await panel._reviewAllWithAssist();
+  assert.equal(posts.length, 0);
+  panel._requestConfirmation = async (message) => message.includes("2 von 3") && message.includes("Stichwort erforderlich");
+  await panel._reviewAllWithAssist();
+  assert.deepEqual(posts, ["/api/finanzplaner/bookings/a/assist", "/api/finanzplaner/bookings/b/assist"]);
+  assert.match(panel._assistProgressTemplate(), /2 von 2 geprüft · 2 Vorschläge · 1 übersprungen/);
+  const markup = panel._bookingRuleHintTemplate(first, 1);
+  assert.match(markup, /Kategorievorschlag/);
+  assert.match(markup, /KI-Vorschlag/);
+  assert.equal(panel._allocationDrafts.get("a"), draft);
+  panel._acceptSuggestion("a", true);
+  assert.equal(panel._allocationDrafts.get("a")[0].category_id, "food");
+  assert.equal(first.smart_suggestion.category_id, "fuel");
+  const second = assistBooking("b");
+  panel._restoreAssist(second);
+  assert.equal(second.assistSuggestion.category_id, "food");
+  const changed = assistBooking("b");
+  changed.assist_request.revision = "changed";
+  panel._restoreAssist(changed);
+  assert.equal(changed.assistSuggestion, undefined);
+  await panel._reviewAllWithAssist();
+  assert.equal(posts.length, 2);
+});
+
+test("stopping an all-pages check finishes only the active request", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  let finish;
+  let calls = 0;
+  panel._fetch = () => new Promise(resolve => { calls++; finish = resolve; });
+  const task = panel._runAssistQueue([assistBooking("a"), assistBooking("b")], true, 0);
+  assert.match(panel._assistProgressTemplate(), /0 von 2 geprüft/);
+  panel._assistRun.stop = true;
+  finish(Response.json({ suggestion: null }));
+  await task;
+  assert.equal(calls, 1);
+  assert.match(panel._assistProgressTemplate(), /1 von 2 geprüft.*gestoppt/);
+});
+
 test("late automatic answers cannot reach the next review page", async () => {
   const panel = ruleTestPanel();
   panel._view = "review";

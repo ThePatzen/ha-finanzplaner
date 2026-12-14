@@ -8,6 +8,35 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.27.0] – 2026-12-14
+
+### KI-Prüfung über alle offenen Buchungen
+
+- **Alle offenen Buchungen mit KI prüfen** berücksichtigt alle Seiten, Konten
+  und Zeiträume unabhängig von den aktuellen Filtern. Vor dem Start siehst
+  du, wie viele Anfragen möglich sind und welche Buchungen ausgelassen werden.
+  Je nach Assist-Agent können Kosten entstehen.
+- Die Prüfliste zeigt den Fortschritt und die Zahl der KI-Vorschläge.
+  **Prüfung stoppen** lässt die laufende Anfrage noch abschließen.
+  Beim Blättern und Filtern bleiben die Ergebnisse im geöffneten Panel sichtbar.
+
+### Zweite Einschätzung und unbekannte Zahlungsempfänger
+
+- Mit **KI-Vorschlag anfordern** kannst du einen lokalen Vorschlag mit der
+  Einschätzung von Codex Assist oder einem anderen Assist-Agenten vergleichen.
+  Die automatische Prüfung überspringt weiterhin Buchungen mit lokalem Vorschlag.
+- Der Finanzplaner erkennt mehr Abkürzungen und zusammengesetzte Begriffe.
+  Fehlt ein geeigneter Begriff, kannst du ein neutrales Stichwort auswählen
+  und den Versand bestätigen. Die Prüfliste erklärt, wenn eine KI-Anfrage
+  nicht möglich ist.
+- Vollständige Buchungstexte, Kontodaten und Eurobeträge bleiben lokal.
+  Erst **Aufteilung speichern** bestätigt eine Buchung.
+
+### Update
+
+- Erstelle ein Backup und starte Home Assistant nach dem Update neu.
+  Der eingestellte Assist-Modus bleibt erhalten.
+
 ## [0.26.0] – 2026-12-14
 
 ### Kategorien und Aufteilungen für neue Zahlungsempfänger

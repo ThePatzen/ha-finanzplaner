@@ -28,7 +28,20 @@ _VOCABULARY = {
         "Supermarkt Gastronomie Nahrung Verpflegung Finanzen Kredit Darlehen Zinsen "
         "Rate Gebühren Steuer Steuern Abgaben Spende Spenden Sparen Rücklagen Versicherung "
         "Einnahmen Einkommen Ausgaben Sonstiges Rückzahlung Erstattung Vergütung Bonus "
-        "Einspeisung Amazon Zalando IKEA MediaMarkt Bauhaus Hornbach"
+        "Einspeisung Amazon Zalando IKEA MediaMarkt Bauhaus Hornbach "
+        "Buchhandlung Fitnessstudio Fitnesscenter Schwimmbad Theater Konzert Festival Sportverein "
+        "Fahrrad Radservice Bankomat Trafik Friseur Optiker Tierfachmarkt Zoofachhandel "
+        "Konditorei Metzgerei Fleischerei Hofladen Restaurant Imbiss Pizzeria "
+        "Parkhaus Parkschein Tankautomat Autowäsche Waschanlage Ladepark Bahnkarte "
+        "Kinderbetreuung Kindergarten Schulbeitrag Schulgeld Schulbedarf Nachhilfe "
+        "Abfallgebühr Wassergebühr Kanalgebühr Grundsteuer Grundbesitzabgaben "
+        "Zahnarztpraxis Ordination Arzthonorar Krankenversicherung Hausverwaltung "
+        "Energiekosten Netzgebühr Netzentgelt Jahresabrechnung Teilbetrag Fernwärme "
+        "Werkzeug Baustoffe Gartencenter Möbelhaus Einrichtungshaus Sportgeschäft "
+        "Buchversand Onlineshop Webshop Versandhandel Paketdienst Mitgliedschaft "
+        "Jahresbeitrag Leasing Leasingrate Kreditrate Darlehensrate Kontoführung "
+        "ÖAMTC ÖBB Westbahn Railjet Lieferando BIPA Lidl Interspar Eurospar "
+        "Airbnb Easypark Videostreaming Musikstreaming"
     ).split() for word in _words(display)
 }
 for _names, _related in _EXPENSES + _INCOME:
@@ -37,25 +50,63 @@ for _names, _related in _EXPENSES + _INCOME:
             _VOCABULARY[_words(_term)[0]] = _term
 
 
+# Only map to fixed words. Never forward a name, reference or an unrecognised
+# part of a compound, even if it is adjacent to a recognised merchant.
+_ALIASES = {
+    "amzn": "Amazon", "amznmktp": "Amazon", "amazonpay": "Amazon",
+    "dmdrogeriemarkt": "Drogerie", "shopapotheke": "Apotheke",
+    "tankstellen": "Tankstelle", "tanken": "Tanken", "fuel": "Kraftstoff",
+    "grocery": "Lebensmittel", "groceries": "Lebensmittel", "bakery": "Bäckerei",
+    "pharmacy": "Apotheke", "parking": "Parken", "subscription": "Abo",
+    "railway": "Bahn", "airlines": "Flug", "tickets": "Ticket",
+    "tierhandlung": "Tierbedarf", "hundesnacks": "Hunde", "hundeschule": "Hunde",
+    "stromkosten": "Strom", "stromliefervertrag": "Strom", "energieversorgung": "Energie",
+}
+_COMPOUNDS = tuple(_words(term)[0] for term in (
+    "Apotheke", "Bäckerei", "Konditorei", "Fleischerei", "Tierklinik", "Tierarztpraxis",
+    "Gartencenter", "Tierfachmarkt", "Werkstatt", "Tankstelle", "Parkgarage", "Parkhaus",
+    "Restaurant", "Pizzeria", "Fitnessstudio", "Versicherung", "Stromrechnung",
+    "Schulbeitrag", "Mitgliedsbeitrag", "Buchhandlung", "Drogerie", "Heizkosten",
+    "Hausverwaltung", "Baumarkt", "Möbelhaus", "Internetanschluss", "Mobilfunkrechnung",
+))
+TOPICS = (
+    "Abo", "Auto", "Einkauf", "Energie", "Freizeit", "Gesundheit", "Haushalt",
+    "Internet", "Kinder", "Mobilität", "Reise", "Restaurant", "Sport", "Technik",
+    "Tierbedarf", "Versicherung", "Wohnen", "Einkommen",
+)
+
+
 def _safe_terms(text):
-    return list(dict.fromkeys(_VOCABULARY[word] for word in _words(text) if word in _VOCABULARY))
+    found = {}
+    for word in _words(text):
+        token = word.rstrip("0123456789")
+        term = _ALIASES.get(token) or _VOCABULARY.get(token)
+        if not term:
+            term = next((_VOCABULARY[end] for end in _COMPOUNDS if token.endswith(end)), None)
+        if term:
+            found[term] = None
+    return list(found)
 
 
 @dataclass
 class AssistRequest:
     summary: str
     choices: dict
+    needs_topic: bool = False
 
     @property
     def revision(self):
         return hashlib.sha256(json.dumps([self.summary, self.choices], sort_keys=True).encode()).hexdigest()
 
-    def prompt(self):
+    def prompt(self, topic=None):
+        if self.needs_topic and topic not in TOPICS:
+            raise ValueError("Bitte wähle ein Stichwort.")
         return (
             "Klassifiziere eine Buchung ohne Werkzeuge oder Aktionen. Wähle eine passende "
             "Kategorie (K) oder eine gut belegte bisherige Aufteilung (A). Bei Unsicherheit "
             "antworte X. Antworte nur mit einem angebotenen Code, ohne Erklärung.\n"
             + self.summary
+            + (f"\nStichwort: {topic}" if self.needs_topic else "")
         )
 
 
@@ -100,9 +151,9 @@ class BookingChoices:
         fields = row.fields
         direction = {"expense": "Ausgabe", "income": "Einnahme"}.get(fields["direction"])
         words = _safe_terms(f'{fields["counterparty"] or ""} {fields["purpose_contains"] or ""}')[:10]
-        if not words or not direction or not self.categories:
+        if not direction or not self.categories:
             return None
-        lines = [direction + " · " + ", ".join(words)]
+        lines = [direction + " · " + ", ".join(words) if words else direction]
         choices = {}
         for number, (key, label) in enumerate(list(self.categories.items())[:60], 1):
             code = f"K{number}"
@@ -122,4 +173,4 @@ class BookingChoices:
                 code = f"A{number}"
                 lines.append(f"{code} {label} ({count} ähnliche Buchungen)")
                 choices[code] = {"allocations": allocations}
-        return AssistRequest("\n".join(lines), choices)
+        return AssistRequest("\n".join(lines), choices, needs_topic=not words)

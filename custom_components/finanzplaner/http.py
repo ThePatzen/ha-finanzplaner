@@ -20,6 +20,7 @@ from homeassistant.components.http import HomeAssistantView
 
 from . import planning, smart_rules
 from .access import can_access
+from .booking_assist import TOPICS
 from .const import CONF_BOOKING_ASSIST, CONF_RULE_AGENT, DOMAIN
 from .core import (
     Booking,
@@ -2262,12 +2263,19 @@ class BookingAssistView(FinanzplanerView):
             query = analysis["booking_requests"].get(booking_id)
             if not query or query.revision != payload.get("revision"):
                 raise web.HTTPBadRequest(text="Dieser Vorschlag ist nicht mehr verfügbar.")
+            topic = payload.get("topic")
+            if query.needs_topic and (topic not in TOPICS or payload.get("confirmed") is not True):
+                raise web.HTTPBadRequest(text="Bitte wähle und bestätige ein Stichwort.")
+            if not query.needs_topic and topic is not None:
+                raise web.HTTPBadRequest(text="Das Stichwort ist nicht zulässig.")
+            if booking_id in analysis["hints"] and payload.get("confirmed") is not True:
+                raise web.HTTPBadRequest(text="Bitte bestätige die zusätzliche KI-Prüfung.")
             agent = settings["agent"]
             cache = coordinator.booking_assist_answers
-            key = (agent, booking_id, query.revision)
+            key = (agent, booking_id, query.revision, topic)
             code = cache.get(key) if settings["mode"] == "automatic" else None
             if code is None:
-                code = await _agent_choice(hass, agent, query.prompt(), set(query.choices) | {"X"},
+                code = await _agent_choice(hass, agent, query.prompt(topic), set(query.choices) | {"X"},
                                            self.context(request))
                 ensure_current()
                 if settings["mode"] == "automatic":
@@ -2291,7 +2299,7 @@ class RuleSuggestionsView(FinanzplanerView):
         if coordinator is None:
             raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
         result = await _rule_analysis(coordinator, hass)
-        public = {key: value for key, value in result.items() if key not in ("hints", "booking_requests")}
+        public = {key: value for key, value in result.items() if key not in ("hints", "booking_requests", "assist_reasons")}
         return self.json(_response_payload({**public, "agent": _rule_agent(hass)}))
 
     async def post(self, request: web.Request) -> web.Response:
@@ -2895,6 +2903,24 @@ def _booking_matches(
     return True
 
 
+def _assist_reason(item, settings, reasons, failed):
+    if not settings:
+        return "disabled"
+    if failed:
+        return "analysis"
+    if item.get("duplicate_of") or item.get("status") == "duplicate":
+        return "duplicate"
+    if item.get("transfer_id"):
+        return "transfer"
+    if item.get("matched_rule"):
+        return "rule"
+    if not item.get("account_id"):
+        return "account"
+    if item.get("currency", "EUR") != "EUR":
+        return "currency"
+    return reasons.get(item.get("id"), "invalid")
+
+
 class BookingHistoryView(FinanzplanerView):
     url = "/api/finanzplaner/bookings"
     name = "api:finanzplaner:bookings:history"
@@ -2908,38 +2934,65 @@ class BookingHistoryView(FinanzplanerView):
         limit = _query_int(request, "limit", 100, 0)
         offset = _query_int(request, "offset", 0)
         accounts = _rule_accounts(coordinator) if coordinator else None
+        queue_only = request.query.get("assist_queue") == "1"
+        filters = {"status": "open"} if queue_only else request.query
         matching = [
             item for item in bookings
             if isinstance(item, dict)
-            and _booking_matches(item, request.query, accounts)
+            and _booking_matches(item, filters, accounts)
         ]
-        page = matching[offset:] if limit == 0 else matching[offset:offset + limit]
+        end = offset + limit if limit else None
+        page = matching if queue_only else matching[offset:end]
         conflicts = {}
         if coordinator:
             conflicts = await _open_booking_conflicts(coordinator, request.app["hass"], page)
-        hints = {}
-        requests = {}
+        hints, requests, reasons = {}, {}, {}
+        failed = False
         settings = _booking_assist_settings(request.app["hass"]) if coordinator else None
         if coordinator and any(item.get("status") == "unresolved" for item in page):
             try:
                 analysis = await _rule_analysis(coordinator, request.app["hass"])
                 hints = analysis["hints"]
                 requests = analysis["booking_requests"]
+                reasons = analysis["assist_reasons"]
             except Exception:
                 # A failed optional analysis must never prevent manual review.
+                failed = True
                 _LOGGER.warning("Local suggestions unavailable for the booking review")
+        reasons = {**reasons, **dict.fromkeys(conflicts, "conflict")}
         projected = []
+        skipped = {}
         for item in page:
+            key = item.get("id")
+            query = requests.get(key) if settings and key not in conflicts and item.get("status") == "unresolved" else None
+            if queue_only:
+                # Keep the cross-page queue independent of active filters and free of booking text.
+                if query and not query.needs_topic:
+                    projected.append({"id": key, "revision": query.revision})
+                else:
+                    reason = "topic" if query else _assist_reason(item, settings, reasons, failed)
+                    skipped[reason] = skipped.get(reason, 0) + 1
+                continue
             booking = _booking_response_projection(item, accounts, request.app["hass"])
-            if item.get("id") not in conflicts and (hint := hints.get(item.get("id"))):
-                booking["smart_suggestion"] = hint
-            elif settings and item.get("id") not in conflicts and (query := requests.get(item.get("id"))):
-                booking["assist_request"] = {**settings, "revision": query.revision, "summary": query.summary}
-            if item.get("id") in conflicts:
-                booking["conflicts"] = conflicts[item["id"]]
+            if key in conflicts:
+                booking["conflicts"] = conflicts[key]
+            elif item.get("status") == "unresolved":
+                if hint := hints.get(key):
+                    booking["smart_suggestion"] = hint
+                if query:
+                    booking["assist_request"] = {
+                        **settings, "revision": query.revision,
+                        "summary": query.summary, "needs_topic": query.needs_topic,
+                    }
+                else:
+                    booking["assist_reason"] = _assist_reason(item, settings, reasons, failed)
             projected.append(booking)
+        if queue_only:
+            return self.json(_response_payload({"queue": projected, "skipped": skipped,
+                                                "total": len(matching), "assist": settings}))
         return self.json(_response_payload({
             "bookings": projected,
+            "assist": settings, "assist_topics": list(TOPICS) if settings else [],
             "total": len(matching), "limit": limit, "offset": offset,
             "filters": {key: value for key, value in request.query.items() if key in {"q", "from", "to", "account_id", "target", "category_id", "area_id", "project_id", "status"}},
         }))

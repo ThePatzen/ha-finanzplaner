@@ -73,19 +73,29 @@ Freitext des Agenten wird weder angezeigt noch ausgeführt.
 ### Assist in der Buchungsprüfung
 
 Die Optionen `rule_agent` und `booking_assist_mode` steuern die Erweiterung.
-`booking_assist.py` erstellt im Executor aus einem festen Wortschatz und
-validierten historischen Aufteilungen eine begrenzte Auswahl. Die
-Buchungsliste liefert bei geeigneten Buchungen eine Vorschau unter
-`assist_request`. Eine GET-Anfrage ruft keinen Agenten auf.
+`booking_assist.py` bildet erkannte Begriffe, Kürzel und Wortendungen auf
+einen festen Wortschatz ab. Die lokale Analyse ergänzt validierte historische
+Aufteilungen. Die Buchungsliste liefert eine Vorschau unter `assist_request`
+auch neben einem lokalen Vorschlag oder erklärt mit `assist_reason`, warum
+keine Anfrage möglich ist. Bei `needs_topic` ist ein ausdrücklich bestätigtes
+Stichwort aus `assist_topics` erforderlich.
 
-Im Modus `manual` fordert das Panel vor dem Versand eine Bestätigung an.
-Bei `automatic` startet es die Prüfung für die geladene Seite nacheinander.
-`POST /api/finanzplaner/bookings/{booking_id}/assist` prüft Modus, Agent
-und Vorschauversion. Der Server erstellt die Anfrage selbst und ordnet
-den Antwortcode einer lokalen Kategorie, einer früheren Aufteilung oder
-der manuellen Prüfung zu. Die letzten 500 automatischen Antworten bleiben
-pro Coordinator im Arbeitsspeicher. Änderungen an Buchungen werden nur
-über den regulären Aufteilungsdialog gespeichert.
+Im Modus `manual` bestätigt der Benutzer den Versand. Bei `automatic`
+fragt das Panel nacheinander geeignete Buchungen der aktuellen Seite ohne
+lokalen Vorschlag ab. Für die explizite Sammelprüfung liefert
+`GET /api/finanzplaner/bookings?assist_queue=1` unabhängig von Filtern und
+Seitengröße nur IDs und Vorschauversionen, Einstellungen und Zähler je
+Ausschlussgrund. Die Sammelprüfung umfasst auch Zweitmeinungen. Kein GET
+ruft den Agenten auf. Nach Bestätigung sendet das Panel einzelne Anfragen
+bis zum Abschluss, Abbruch, Verlassen der Prüfliste oder ersten Fehler.
+
+`POST /api/finanzplaner/bookings/{booking_id}/assist` prüft Modus, Agent,
+Vorschauversion, Stichwort und erforderliche Bestätigung. Der Server erstellt
+die Anfrage selbst und ordnet den Antwortcode einer lokalen Kategorie, einer
+früheren Aufteilung oder der manuellen Prüfung zu. Die letzten 500 Antworten
+im automatischen Modus bleiben pro Coordinator im Arbeitsspeicher. Das Panel
+hält Ergebnisse pro Buchung, Modus, Agent und Vorschauversion über Seitenwechsel
+hinweg vor. Erst das Speichern im Aufteilungsdialog ändert die Buchung.
 
 ## 4. Import-Datenfluss
 
