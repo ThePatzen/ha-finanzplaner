@@ -43,7 +43,24 @@ bedient.
 `smart_rules.py` ermittelt aus manuellen Bestätigungen Vorschläge und
 Aufteilungsentwürfe. `rule_learning.py` trainiert bei ausreichenden Beispielen
 ein kleines Netz auf Paaren von Buchungen. Sein Ähnlichkeitswert dient der
-Sortierung. Trefferquoten werden aus den tatsächlichen Zuordnungen berechnet.
+Sortierung und der Auswahl ähnlicher Buchungen für neue Gegenparteien.
+
+Für offene Buchungen ohne Regelvorschlag durchsucht `NeighbourIndex` pro Konto
+und Richtung je Suchwort bis zu 64 aktuelle manuelle Beispiele. Die Rangfolge
+kombiniert die Wortüberschneidung in Gegenpartei und Verwendungszweck mit dem
+Netzwert oder ersatzweise dem Betragsverhältnis. Bis zu zwölf nahe Treffer
+stimmen über die Aufteilung ab. Bei unterschiedlichen Aufteilungen kann eine
+gemeinsame Kategorie allein vorgeschlagen werden. Die Trefferquote bezieht
+sich auf die Vergleichsgruppe. `smart_suggestion` mit `source="similarity"`
+enthält Trefferzahlen sowie entweder `allocations` oder nur `category_id`.
+Der Vergleich liefert ausschließlich Entwürfe für die Prüfliste.
+
+`category_terms.py` vergleicht vollständige Wörter und Wortfolgen aus den
+normalisierten Feldern mit aktiven Kategorienamen und einem richtungsabhängigen
+Wortschatz. Bei einem eindeutigen Treffer ohne widersprechende Vergleichsbuchung
+kann `smart_suggestion` mit `source="keyword"` auch ohne Trainingsdaten eine
+`category_id` liefern. Als Begründung dienen der Feldname und ein Begriff
+aus dem Katalog oder der Wortliste. Die Prüfliste zeigt dafür keine Trefferquote.
 
 `http.py` führt die Analyse im Executor aus und teilt das Ergebnis zwischen
 Prüfliste und Regelansicht. Eine Änderung der Speicherversion im Arbeitsspeicher
@@ -52,6 +69,23 @@ oder der verfügbaren HA-Personen macht den Zwischenspeicher ungültig.
 übernimmt, verwirft oder vergleicht eine Variante bzw. setzt Ablehnungen zurück.
 Der optionale Aufruf von `conversation.process` nutzt den Benutzerkontext.
 Freitext des Agenten wird weder angezeigt noch ausgeführt.
+
+### Assist in der Buchungsprüfung
+
+Die Optionen `rule_agent` und `booking_assist_mode` steuern die Erweiterung.
+`booking_assist.py` erstellt im Executor aus einem festen Wortschatz und
+validierten historischen Aufteilungen eine begrenzte Auswahl. Die
+Buchungsliste liefert bei geeigneten Buchungen eine Vorschau unter
+`assist_request`. Eine GET-Anfrage ruft keinen Agenten auf.
+
+Im Modus `manual` fordert das Panel vor dem Versand eine Bestätigung an.
+Bei `automatic` startet es die Prüfung für die geladene Seite nacheinander.
+`POST /api/finanzplaner/bookings/{booking_id}/assist` prüft Modus, Agent
+und Vorschauversion. Der Server erstellt die Anfrage selbst und ordnet
+den Antwortcode einer lokalen Kategorie, einer früheren Aufteilung oder
+der manuellen Prüfung zu. Die letzten 500 automatischen Antworten bleiben
+pro Coordinator im Arbeitsspeicher. Änderungen an Buchungen werden nur
+über den regulären Aufteilungsdialog gespeichert.
 
 ## 4. Import-Datenfluss
 

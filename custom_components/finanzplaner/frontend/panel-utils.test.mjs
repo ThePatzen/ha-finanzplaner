@@ -1283,6 +1283,138 @@ test("intelligent booking hints fill the draft only and never override a conflic
   }
 });
 
+test("similar bookings suggest a split or fill only empty categories in the current draft", () => {
+  const panel = ruleTestPanel();
+  panel._catalogs.categories = [{ id: "food", label: "Futter & Zubehör" }];
+  const suggestion = { source: "similarity", hits: 3, total: 3, category_id: "food" };
+  const booking = { id: "new", status: "unresolved", amount: -42, smart_suggestion: suggestion };
+  const draft = [{ target: "person.test", amount: 10, category_id: "other" },
+    { target: "household", amount: 32, pet_id: "dog" }];
+  panel._bookings = [booking];
+  panel._allocationDrafts.set("new", draft);
+  panel._hass = { fetchWithAuth: () => assert.fail("Accepting must not send a request") };
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /Futter &amp; Zubehör/);
+  assert.match(hint, /3 von 3 ähnlichen Buchungen/);
+  assert.match(hint, /Kategorie übernehmen/);
+  panel._acceptSuggestion("new");
+  assert.deepEqual(panel._allocationDrafts.get("new"), [draft[0], { ...draft[1], category_id: "food" }]);
+  assert.equal(draft[1].category_id, undefined);
+  assert.match(panel._bookingRuleHintTemplate(booking, 0), /disabled>Kategorie übernehmen/);
+  assert.deepEqual(utils.suggestionDraft({ ...booking, conflicts: ["r1", "r2"] }, draft), []);
+  delete suggestion.category_id;
+  suggestion.allocations = [{ target: "household", amount: 42, category_id: "food" }];
+  const split = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(split, /Vorschlag aus ähnlichen Buchungen/);
+  assert.match(split, /dieselbe Aufteilung/);
+  assert.doesNotMatch(split, /undefined/);
+  panel._acceptSuggestion("new");
+  assert.deepEqual(panel._allocationDrafts.get("new"), suggestion.allocations);
+  assert.equal(booking.status, "unresolved");
+});
+
+test("keyword suggestions explain the source and only fill empty category fields", () => {
+  const panel = ruleTestPanel();
+  panel._catalogs.categories = [{ id: "fuel", label: "Kraftstoff" }];
+  const suggestion = { source: "keyword", term: "Diesel", field: "purpose", category_id: "fuel" };
+  const booking = { id: "b", status: "unresolved", amount: -28, smart_suggestion: suggestion };
+  panel._bookings = [booking];
+  const rows = [{ target: "household", amount: 10, category_id: "other" },
+    { target: "person.test", amount: 18, project_id: "trip" }];
+  panel._allocationDrafts.set("b", rows);
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /Kategorievorschlag/);
+  assert.match(hint, /Kraftstoff/);
+  assert.match(hint, /„Diesel“ im Verwendungszweck/);
+  assert.doesNotMatch(hint, /undefined|ähnlichen Buchungen|%/);
+  panel._acceptSuggestion("b");
+  assert.deepEqual(panel._allocationDrafts.get("b"), [rows[0], { ...rows[1], category_id: "fuel" }]);
+  assert.equal(booking.status, "unresolved");
+  suggestion.term = "<Test>";
+  suggestion.field = "counterparty";
+  assert.match(panel._bookingRuleHintTemplate(booking, 0), /„&lt;Test&gt;“ im Namen der Gegenpartei/);
+  assert.deepEqual(utils.suggestionDraft({ ...booking, status: "duplicate" }, rows), []);
+  assert.deepEqual(utils.suggestionDraft({ ...booking, conflicts: ["a", "b"] }, rows), []);
+});
+
+function assistBooking(id, mode = "manual") {
+  return {
+    id, status: "unresolved", amount: -42,
+    assist_request: { mode, agent: "conversation.codex_assist", revision: "preview",
+      summary: "Ausgabe · Fressnapf\nK1 Tierfutter" },
+  };
+}
+
+test("booking Assist waits for explicit confirmation and never edits the draft itself", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("a/b");
+  panel._bookings = [booking];
+  const draft = [{ target: "person.test", amount: 42, area_id: "existing" }];
+  panel._allocationDrafts.set(booking.id, draft);
+  panel._catalogs.categories = [{ id: "food", label: "Tierfutter" }];
+  const sent = [];
+  panel._fetch = async (url, options) => {
+    sent.push([url, JSON.parse(options.body)]);
+    return Response.json({ suggestion: { source: "assist", category_id: "food" } });
+  };
+  assert.match(panel._bookingRuleHintTemplate(booking, 0), /KI-Vorschlag anfordern/);
+  panel._requestConfirmation = async () => false;
+  await panel._runAutomaticAssist();
+  await panel._askBookingAssist(booking, true);
+  await panel._askBookingAssist(booking);
+  assert.equal(sent.length, 0);
+  panel._requestConfirmation = async (message) => message.includes(booking.assist_request.summary);
+  await panel._askBookingAssist(booking);
+  assert.deepEqual(sent, [["/api/finanzplaner/bookings/a%2Fb/assist",
+    { mode: "manual", agent: "conversation.codex_assist", revision: "preview", confirmed: true }]]);
+  assert.equal(panel._allocationDrafts.get(booking.id), draft);
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /KI-Vorschlag/);
+  assert.doesNotMatch(hint, /undefined|ähnlichen Buchungen/);
+  panel._acceptSuggestion(booking.id);
+  assert.deepEqual(panel._allocationDrafts.get(booking.id), [{ ...draft[0], category_id: "food" }]);
+  assert.equal(booking.status, "unresolved");
+});
+
+test("automatic Assist skips local hints and conflicts, serializes and pauses after failure", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const auto = (id) => assistBooking(id, "automatic");
+  const hint = { source: "keyword", category_id: "food" };
+  panel._bookings = [{ ...auto("a"), smart_suggestion: hint }, { ...auto("b"), status: "duplicate" },
+    { ...auto("c"), conflicts: ["x", "y"] }, assistBooking("d", "disabled"), auto("e"), auto("f"), auto("g")];
+  const sent = [];
+  panel._requestConfirmation = () => assert.fail("automatic should use the configured consent");
+  panel._fetch = async (url, options) => {
+    sent.push(url);
+    assert.equal(JSON.parse(options.body).confirmed, false);
+    return sent.length === 1 ? Response.json({ suggestion: null }) : new Response(null, { status: 400 });
+  };
+  await Promise.all([panel._runAutomaticAssist(), panel._runAutomaticAssist()]);
+  assert.deepEqual(sent, ["/api/finanzplaner/bookings/e/assist", "/api/finanzplaner/bookings/f/assist"]);
+  assert.match(panel._bookingRuleHintTemplate(panel._bookings[4], 4), /keine eindeutige/);
+  assert.match(panel._bookingRuleHintTemplate(panel._bookings[5], 5), /fehlgeschlagen/);
+  assert.doesNotMatch(panel._bookingRuleHintTemplate(panel._bookings[3], 3), /KI-Vorschlag/);
+  assert.equal(panel._allocationDrafts.size, 0);
+});
+
+test("late automatic answers cannot reach the next review page", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const old = assistBooking("a", "automatic");
+  panel._bookings = [old, assistBooking("b", "automatic")];
+  let finish;
+  panel._fetch = () => new Promise(resolve => { finish = resolve; });
+  const task = panel._runAutomaticAssist();
+  assert.match(panel._bookingRuleHintTemplate(old, 0), /disabled>Anfrage läuft/);
+  panel._bookings = [assistBooking("a")];
+  finish(Response.json({ suggestion: { source: "assist", category_id: "food" } }));
+  await task;
+  assert.equal(panel._bookings[0].smart_suggestion, undefined);
+  assert.equal(old.smart_suggestion, undefined);
+});
+
 test("smart rule variants show historical evidence and only ask the configured agent explicitly", async () => {
   const panel = ruleTestPanel();
   panel._view = "rules";

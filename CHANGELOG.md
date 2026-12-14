@@ -8,6 +8,38 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.26.0] – 2026-12-14
+
+### Kategorien und Aufteilungen für neue Zahlungsempfänger
+
+- Unter **Buchungen prüfen** schlägt der Finanzplaner auch bei neuen oder
+  fehlenden Gegenparteien passende Kategorien und Aufteilungen vor. Er
+  vergleicht ähnliche, manuell bestätigte Buchungen und rechnet Anteile
+  centgenau auf den neuen Betrag um.
+- Auch ohne Buchungshistorie kann ein Begriff wie „Diesel“ auf die vorhandene
+  Kategorie „Kraftstoff“ hinweisen. Die Prüfliste zeigt den erkannten Begriff
+  und das Feld. **Kategorie übernehmen** füllt nur leere Kategoriefelder.
+
+### Optionaler Einsatz von Codex Assist
+
+- Wähle unter **Einstellungen → Geräte & Dienste → Finanzplaner → Konfigurieren**
+  einen Assist-Agenten, zum Beispiel **Codex Assist**. Für Buchungen ist Assist
+  nach dem Update standardmäßig **deaktiviert**.
+- **Auf Anfrage** zeigt vor dem Versand eine Vorschau. **Automatisch** fragt
+  beim Laden der Prüfliste für geeignete Buchungen ohne lokalen Vorschlag
+  den Agenten. Je nach Anbieter können externe Dienste beteiligt sein und
+  Kosten entstehen.
+- Die Anfrage enthält ausgewählte Begriffe, Zahlungsrichtung, Kategorieoptionen
+  und gegebenenfalls anonymisierte Aufteilungsmuster. Kontodaten, Eurobeträge
+  und vollständige Buchungstexte bleiben lokal.
+- Der Agent kann eine Kategorie oder eine frühere Aufteilung empfehlen.
+  Erst **Aufteilung speichern** bestätigt die Buchung.
+
+### Update
+
+- Erstelle ein Backup und starte Home Assistant nach dem Update neu.
+  Bestehende Regeln, Buchungszuordnungen und Zugriffsrechte bleiben erhalten.
+
 ## [0.25.0] – 2026-12-13
 
 ### Intelligente Regeln und Buchungsprüfung

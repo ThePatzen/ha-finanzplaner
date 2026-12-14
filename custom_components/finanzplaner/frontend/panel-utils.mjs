@@ -176,9 +176,14 @@ export function ruleSelectionState(rules = [], selectedIds = []) {
   };
 }
 
-export function suggestionDraft(booking) {
+export function suggestionDraft(booking, current = []) {
   const suggestion = booking?.status === "suggested" ? booking.suggestion
     : booking?.status === "unresolved" && !conflictRuleIds(booking).length ? booking.smart_suggestion : null;
+  if (["similarity", "keyword", "assist"].includes(suggestion?.source) && suggestion.category_id) {
+    if (!current.some((row) => !row.category_id && !row.category)) return [];
+    return current.map((row) => row.category_id || row.category
+      ? { ...row } : { ...row, category_id: suggestion.category_id });
+  }
   return (suggestion?.allocations || []).map((row) => ({ ...row }));
 }
 
@@ -199,8 +204,8 @@ export function resolvedBookingSourceLabel(booking) {
   return "Manuell zugeordnet";
 }
 
-export function acceptSuggestionDraft(booking) {
-  return { bookingId: booking.id, allocations: suggestionDraft(booking) };
+export function acceptSuggestionDraft(booking, current) {
+  return { bookingId: booking.id, allocations: suggestionDraft(booking, current) };
 }
 
 export const conditionLabels = {

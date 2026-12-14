@@ -1,9 +1,45 @@
-"""Small, deterministic similarity model for ranking locally verified rules."""
+"""Local similarity model for ranking rules and finding comparable bookings."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 from math import exp, tanh
 from random import Random
+
+
+def _amount_ratio(left, right):
+    a, b = left.fields["amount"], right.fields["amount"]
+    return float(min(a, b) / max(a, b))
+
+
+class NeighbourIndex:
+    """Bound comparison work per term, even for long histories on one account."""
+
+    def __init__(self, history, model):
+        self.model = model
+        self.by_term = defaultdict(list)
+        for index, row in enumerate(history):  # newest first
+            for term in row.terms:
+                entries = self.by_term[term]
+                if len(entries) < 64:
+                    entries.append((index, row))
+
+    def nearest(self, query):
+        # A repeated token is evidence once, regardless of how often it occurs.
+        candidates = dict(pair for term in query.terms for pair in self.by_term.get(term, ()))
+        ranked = []
+        for index, row in candidates.items():
+            overlap = 2 * len(query.terms & row.terms) / (len(query.terms) + len(row.terms))
+            if overlap < 0.25:
+                continue
+            # Text dominates. Before training is possible, compare amount ratios.
+            similarity = self.model.score(query, row) if self.model else _amount_ratio(query, row)
+            ranked.append((2 * overlap + similarity, -index, row))
+        ranked.sort(reverse=True)
+        if not ranked:
+            return []
+        cutoff = 0.75 * ranked[0][0]
+        return [row for score, _, row in ranked[:12] if score >= cutoff]
 
 
 def features(left, right):
@@ -17,7 +53,7 @@ def features(left, right):
         len(left.words & right.words) / max(len(words), 1),
         float(a["account_id"] == b["account_id"]),
         float(a["direction"] == b["direction"]),
-        float(min(a["amount"], b["amount"]) / max(a["amount"], b["amount"])),
+        _amount_ratio(left, right),
         1.0,  # bias
     )
 

@@ -10,6 +10,8 @@ import json
 import re
 from typing import Any
 
+from .booking_assist import BookingChoices
+from .category_terms import CategoryTerms
 from .core import (
     _matching_conditions,
     _materialize_rule_allocations,
@@ -19,7 +21,7 @@ from .core import (
     rule_payload_from_booking,
     validate_rule_payload,
 )
-from .rule_learning import SimilarityModel
+from .rule_learning import NeighbourIndex, SimilarityModel
 
 MIN_HITS = 3
 MIN_PERCENT = 90
@@ -30,6 +32,13 @@ _GENERIC = {
     "basislastschrift", "echtzeitüberweisung", "kreditkarte", "debitkarte",
     "karteneinsatz", "online", "beleg", "belegnummer", "buchung", "referenz",
 }
+_BANK_WORDS = _GENERIC | {
+    "karte", "debit", "visa", "mastercard", "kontaktlos", "ecommerce", "kasse",
+    "terminal", "bank", "paypal", "sumup", "einkauf", "kauf", "bestellung",
+    "zahlungsempfänger", "auftraggeber", "verwendungszweck", "kundennummer",
+    "mandat", "mandatsreferenz", "österreich", "austria", "deutschland", "germany",
+    "wien", "filiale", "limited", "international", "datum", "uhrzeit", "betrag",
+}
 
 
 @dataclass
@@ -38,6 +47,7 @@ class Sample:
     fields: dict
     split: str | None
     words: set[str]
+    terms: set[str]
 
 
 def _digest(value: Any) -> str:
@@ -91,7 +101,10 @@ def _samples(bookings, rules):
         except (ValueError, KeyError, TypeError, InvalidOperation):
             continue
         words = set(re.findall(r"[^\W\d_]{3,}", (fields["purpose_contains"] or "").casefold()))
-        yield Sample(booking, fields, split, words), bool(covered)
+        text = f'{fields["counterparty"] or ""} {fields["purpose_contains"] or ""}'
+        terms = {word for word in re.findall(r"\b[^\W\d_]{4,}\b", text[:512].casefold())
+                 if word not in _BANK_WORDS}
+        yield Sample(booking, fields, split, words, terms), bool(covered)
 
 
 def _anchors(sample):
@@ -200,7 +213,64 @@ def _candidates(rows, blocked, refs, model):
             }
 
 
-def analyze(bookings, rules, dismissed, **refs):
+def _consensus(values):
+    value, hits = Counter(values).most_common(1)[0]
+    if value and hits >= MIN_HITS and hits * 100 >= len(values) * MIN_PERCENT:
+        return value, {"source": "similarity", "hits": hits, "total": len(values)}
+    return None, None
+
+
+def _single_category(split):
+    categories = {part["category_id"] for part in json.loads(split)}
+    return categories.pop() if len(categories) == 1 else None
+
+
+def _prediction(row, neighbours, refs):
+    """Propose the agreed split, or just a common category if targets differ."""
+    if len(neighbours) < MIN_HITS:
+        return None
+    split, hint = _consensus([other.split for other in neighbours])
+    if not split:
+        category, hint = _consensus([_single_category(other.split) for other in neighbours])
+        if category and any(entry.get("id") == category and entry.get("active") is not False
+                            for entry in refs["catalogs"].get("categories", [])):
+            return {**hint, "category_id": category}
+        return None
+    try:
+        template = validate_rule_payload({
+            "account_id": row.fields["account_id"], "direction": row.fields["direction"],
+            "label": "Ähnliche Buchungen", "allocations": json.loads(split),
+        }, **refs)
+    except ValueError:
+        return None
+    allocations = _materialize_rule_allocations(row.fields["amount"], template["allocations"])
+    return {**hint, "allocations": allocations} if allocations else None
+
+
+def _review_hints(rows, excluded, model, refs, terms, choices, requests):
+    pending = [row for row in rows if row.booking["status"] == "unresolved"
+               and row.booking["id"] not in excluded]
+    if not pending:
+        return
+    known = {row.fields["counterparty"].casefold() for row in rows
+             if row.booking["status"] == "resolved" and row.fields["counterparty"]}
+    index = NeighbourIndex((row for row in rows if row.split), model)
+    for row in pending:
+        neighbours = index.nearest(row)
+        if (row.fields["counterparty"] or "").casefold() not in known:
+            hint = _prediction(row, neighbours, refs)
+            if hint:
+                yield row.booking["id"], hint
+                continue
+        # A word alone must not overrule even a small set of manual assignments.
+        keyword = terms.match(row.fields)
+        if keyword and all(_single_category(other.split) == keyword["category_id"] for other in neighbours):
+            yield row.booking["id"], keyword
+        elif choices and (request := choices.prepare(row, neighbours)):
+            requests[row.booking["id"]] = request
+
+
+def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
     """Build local previews and draft-only booking hints. Never change the ledger."""
     groups = defaultdict(list)
     blocked = defaultdict(list)
@@ -222,6 +292,9 @@ def analyze(bookings, rules, dismissed, **refs):
     suggestions, hints = [], {}
     available = 0
     claimed = set()
+    # Never reintroduce a dismissed, conflicting or already covered suggestion.
+    excluded = {item["id"] for _, _, candidate in candidates
+                for variant in candidate["variants"] for item in variant["open"]}
     for _, evidence, candidate in sorted(candidates, key=lambda item: item[0], reverse=True):
         if claimed.intersection(evidence):
             continue
@@ -241,6 +314,14 @@ def analyze(bookings, rules, dismissed, **refs):
             if not previous or previous["allocations"] != allocations:
                 hint = None
             hints[booking["id"]] = hint
+    terms = CategoryTerms(refs["catalogs"].get("categories", []), _BANK_WORDS)
+    choices = BookingChoices(refs) if booking_assist else None
+    requests = {}
+    for (account_id, _), rows in groups.items():
+        account = refs["accounts"].get(account_id)
+        if account is not None and account.get("active") is not False:
+            hints.update(_review_hints(rows, excluded, model, refs, terms, choices, requests))
     return {"suggestions": suggestions, "hints": {k: v for k, v in hints.items() if v},
+            "booking_requests": requests,
             "training_count": len(training), "available": available,
             "model_used": model is not None, "dismissed_count": len(dismissed)}

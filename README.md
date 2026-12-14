@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.25.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.26.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -252,25 +252,87 @@ In **Buchungen prüfen** erscheint bei passenden offenen Buchungen ein
 Entwurf aus. Prüfe den Betrag und die Zuordnung. Erst **Aufteilung speichern**
 bestätigt die Buchung. Dabei entsteht keine neue Regel.
 
-Das lokale neuronale Netz hilft bei der Sortierung ähnlich gut belegter
-Vorschläge, sobald mindestens acht verwertbare Buchungen, unterschiedliche
-Aufteilungen und wiederholte Beispiele vorliegen. Bis dahin funktionieren die
-Vorschläge anhand der Treffer und Aufteilungen. Das Modell wird bei Bedarf
-lokal berechnet und nur im Arbeitsspeicher gehalten.
+### Neue oder fehlende Zahlungsempfänger
 
-### Optionaler Vergleich mit Home Assistant Assist
+Wenn kein Regelvorschlag greift, sucht der Finanzplaner unter **Buchungen
+prüfen** auch für neue oder fehlende Gegenparteien nach ähnlichen Buchungen.
+Er vergleicht aussagekräftige Wörter im Namen und im Verwendungszweck auf
+demselben Konto und in derselben Zahlungsrichtung. Ein ähnlicher Betrag
+allein reicht dafür nicht.
 
-Unter **Einstellungen → Geräte & Dienste → Finanzplaner → Konfigurieren**
-kann ein Administrator einen Assist-Agenten auswählen, beispielsweise
-**Codex Assist**. Lass das Feld für rein lokale Vorschläge frei.
+Stimmen mindestens drei der bis zu zwölf ähnlichsten Buchungen und mindestens
+90 % dieser Vergleichsgruppe überein, erscheint ein **Vorschlag aus ähnlichen
+Buchungen**. Eine bisherige Aufteilung von 75 % und 25 % ergibt zum Beispiel
+bei 21,01 € einen Entwurf über 15,76 € und 5,25 €. Stimmen nur die Kategorien
+überein, füllt **Kategorie übernehmen** ausschließlich leere Kategoriefelder.
+Ziele, Beträge und bereits ausgewählte Kategorien bleiben dabei erhalten.
+Prüfe den Entwurf vor dem Speichern. Der Vergleich erzeugt keine neue Regel.
 
-Nur wenn du **Assist fragen** auswählst und den Versand bestätigst, sendet der
-Finanzplaner die Bedingungsarten und Trefferzahlen der Varianten an den
-gewählten Agenten. Namen, Kontonummern, Beträge, IDs und Buchungstexte sind
-nicht Teil der Anfrage. Je nach Agent kann ein externer Dienst beteiligt sein.
-Der Agent kann eine Variante empfehlen oder zur manuellen Prüfung raten.
-Er kann über diese Funktion keine Regel anlegen oder Buchung ändern.
-Versteht der Agent die Anfrage nicht, bleibt die lokale Vorschau verfügbar.
+Das neuronale Netz hilft bei der Auswahl der Vergleichsbuchungen und bei der
+Sortierung der Regelvorschläge, sobald mindestens acht verwertbare Buchungen,
+unterschiedliche Aufteilungen und wiederholte Beispiele vorliegen. Bis dahin
+nutzt der Vergleich die Wortüberschneidung und das Verhältnis der Beträge.
+Die Auswertung läuft lokal ohne Assist. Das Modell wird bei Bedarf berechnet
+und nur im Arbeitsspeicher gehalten.
+
+### Kategorievorschläge aus Begriffen
+
+Auch ohne bisherige Buchungen kann der Finanzplaner unter **Buchungen prüfen**
+eine vorhandene Kategorie vorschlagen. Er sucht in der Gegenpartei und im
+Verwendungszweck nach vollständigen Kategorienamen und nach Begriffen aus
+einer lokalen Wortliste. So kann „Diesel“ auf „Kraftstoff“, „Tierklinik“ auf
+„Tierarzt“ und „Lohnzahlung“ bei einer Einnahme auf „Gehalt“ hinweisen.
+
+Der Hinweis zeigt den erkannten Begriff und das Feld. Mit **Kategorie übernehmen**
+füllst du nur leere Kategoriefelder im Entwurf. Die Zuordnung von Personen und
+Beträgen bleibt unverändert. Es werden keine Kategorien angelegt.
+
+Regeln und Vorschläge aus ähnlichen Buchungen haben Vorrang. Widersprechen
+vergleichbare Zuordnungen dem Begriff oder passen mehrere voneinander unabhängige
+Kategorien, entfällt der Begriffsvorschlag. Bei einer passenden Ober- und
+Unterkategorie wird die Unterkategorie bevorzugt.
+
+### Codex Assist und andere Assist-Agenten
+
+Öffne als Administrator **Einstellungen → Geräte & Dienste → Finanzplaner →
+Konfigurieren**. Wähle als **Assist-Agent** zum Beispiel **Codex Assist**
+(`conversation.codex_assist`), sofern er in Home Assistant eingerichtet ist.
+Unter **KI-Vorschläge für Buchungen** legst du den Modus für den Haushalt fest.
+
+| Betriebsart | Verhalten unter „Buchungen prüfen“ |
+| --- | --- |
+| **Deaktiviert** (Standard) | Die Buchungserkennung läuft vollständig lokal. Auch bei einem Update mit bereits ausgewähltem Agenten bleibt sie lokal. |
+| **Auf Anfrage** | Wähle **KI-Vorschlag anfordern** und prüfe vor dem Bestätigen, welche Angaben an den Agenten gehen. |
+| **Automatisch** | Sobald die Prüfliste eine Seite lädt, fragt sie für geeignete Buchungen der Seite nacheinander den Agenten. Eine Bestätigung vor jeder Anfrage entfällt. |
+
+Die KI ergänzt nur offene Buchungen ohne lokalen Vorschlag. Duplikate,
+interne Umbuchungen, Regeltreffer und Regelkonflikte bleiben ausgeschlossen.
+Fehlen geeignete Begriffe oder Kategorien, wird keine Anfrage angeboten.
+Bei einem Fehler pausiert die automatische Prüfung auf der Seite. Du kannst
+manuell zuordnen oder die Anfrage erneut starten.
+
+Der Agent darf eine vorhandene Kategorie, ein Aufteilungsmuster aus ähnlichen
+manuell bestätigten Buchungen oder die manuelle Prüfung empfehlen. Die
+Prüfliste kennzeichnet die Empfehlung als **KI-Vorschlag**. Kontrolliere
+insbesondere die Personen, Tiere und Projekte einer Aufteilung. Erst
+**Aufteilung speichern** bestätigt die Buchung. Es entsteht keine Regel.
+
+**Datenschutz.** Je nach Agent können externe Dienste die Anfrage verarbeiten
+und Kosten entstehen. Der Finanzplaner übermittelt die Zahlungsrichtung und
+ausgewählte Begriffe aus einer festen Wortliste, zum Beispiel „Fressnapf“.
+Dazu kommen Kategorieoptionen aus demselben Wortschatz und gegebenenfalls
+Prozentanteile, anonyme Zielarten, Hinweise auf Tier, Bereich oder Projekt und
+Trefferzahlen früherer Aufteilungen. Diese Angaben können Rückschlüsse auf
+Einkäufe erlauben. Die Anfrage enthält keine vollständigen Buchungstexte,
+Kontodaten, Eurobeträge, IDs oder Namen von Haushaltsmitgliedern. Die
+automatische Prüfung verwendet bereits erhaltene Antworten für unveränderte
+Anfragen erneut, solange sie im Arbeitsspeicher verfügbar sind.
+
+**Regelvergleich.** Unabhängig vom Modus für Buchungen kannst du bei einem
+ausgewählten Agenten unter **Regeln → Intelligente Vorschläge** mit **Assist
+fragen** zwei Regelvarianten vergleichen. Nach Bestätigung erhält der Agent
+ausschließlich Bedingungsarten und Trefferzahlen. Lass das Agentenfeld leer
+und wähle **Deaktiviert**, wenn du beide Funktionen rein lokal nutzen möchtest.
 
 ### Regeln verwalten
 

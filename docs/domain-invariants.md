@@ -66,8 +66,15 @@ Intelligente Vorschläge verwenden nur manuelle Bestätigungen ohne bestehende
 Regeltreffer. Sie laufen getrennt vom automatischen Import. Der Lernalgorithmus
 darf weder Buchungen bestätigen noch Regelkonflikte auflösen. Eine direkte
 Regelübernahme prüft die Vorschauversion und die aktuellen Referenzen erneut.
-Der optionale Assist-Vergleich überträgt ausschließlich Feldarten und Anzahlen.
+Der optionale Assist-Regelvergleich überträgt ausschließlich Feldarten und Anzahlen.
 Als Antwort gelten nur die angebotenen Varianten oder die manuelle Prüfung.
+
+Die Assist-Buchungserkennung ist standardmäßig deaktiviert. Nur der Server
+erstellt die Auswahl aus fest vorgegebenen Begriffen und gültigen lokalen
+Referenzen. Der Agent erhält keine freien Bank- oder Katalogtexte. Er kann
+nur zwischen angebotenen Codes wählen. Die Auflösung auf Personen und Beträge
+erfolgt lokal. Eine Antwort ist immer ein Entwurf. Bestehende Regeln,
+Konflikte und lokal abgelehnte Muster dürfen nicht umgangen werden.
 
 ## 7. Planung
 

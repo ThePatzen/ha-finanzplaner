@@ -8,6 +8,8 @@ PLATFORMS = ["sensor", "binary_sensor"]
 SERVICE_CONFIRM_FEED_PURCHASE = "confirm_feed_purchase"
 
 CONF_RULE_AGENT = "rule_agent"
+CONF_BOOKING_ASSIST = "booking_assist_mode"
+BOOKING_ASSIST_MODES = ("disabled", "manual", "automatic")
 CONF_ALLOWED_USER_IDS = "allowed_user_ids"
 CONF_HOUSEHOLD_NAME = "household_name"
 DEFAULT_HOUSEHOLD_NAME = "Gemeinsamer Haushalt"

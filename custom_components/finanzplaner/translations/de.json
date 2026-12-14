@@ -16,19 +16,33 @@
   "options": {
     "step": {
       "init": {
-        "title": "Zugriff und Regelvorschläge",
+        "title": "Zugriff und Assist",
         "description": "Administratoren haben immer Zugriff. Ausgewählte Benutzer dürfen alle Haushaltsdaten ansehen, bearbeiten und exportieren. Bei leerer Auswahl haben nur Administratoren Zugriff. Die Sensoren bleiben für alle sichtbar.",
         "data": {
           "allowed_user_ids": "Weitere Benutzer",
-          "rule_agent": "Assist-Agent für Regelvorschläge"
+          "rule_agent": "Assist-Agent (z. B. Codex Assist)",
+          "booking_assist_mode": "KI-Vorschläge für Buchungen"
         },
         "data_description": {
-          "rule_agent": "Leer lassen für rein lokale Vorschläge. Auf Anfrage erhält der Agent Anzahlen und Bedingungsarten. Externe Anbieter können diese verarbeiten."
+          "rule_agent": "Optional. Beim Regelvergleich werden auf Anfrage nur Statistiken gesendet.",
+          "booking_assist_mode": "Für Buchungen ohne lokalen Vorschlag. Bei „Automatisch“ sendet die Prüfliste beim Öffnen ausgewählte Begriffe, Richtung, Kategorieoptionen und anonymisierte Aufteilungsmuster. Der Agent kann externe Dienste nutzen. Du bestätigst jede Zuordnung selbst."
         }
       }
     },
     "abort": {
       "users_changed": "Die Benutzerliste hat sich geändert. Öffne die Einstellungen erneut."
+    },
+    "error": {
+      "agent_required": "Wähle einen Assist-Agenten oder deaktiviere die KI-Vorschläge für Buchungen."
+    }
+  },
+  "selector": {
+    "booking_assist_mode": {
+      "options": {
+        "disabled": "Deaktiviert",
+        "manual": "Auf Anfrage",
+        "automatic": "Automatisch"
+      }
     }
   }
 }

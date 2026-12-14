@@ -16,19 +16,33 @@
   "options": {
     "step": {
       "init": {
-        "title": "Access and rule suggestions",
+        "title": "Access and Assist",
         "description": "Administrators always have access. Selected users can view, edit and export all household data. Leave the list empty for administrators only. Sensors remain visible to everyone.",
         "data": {
           "allowed_user_ids": "Additional users",
-          "rule_agent": "Assist agent for rule suggestions"
+          "rule_agent": "Assist agent (e.g. Codex Assist)",
+          "booking_assist_mode": "Booking suggestions"
         },
         "data_description": {
-          "rule_agent": "Leave empty for local suggestions only. On request the agent receives counts and condition types. External providers may process them."
+          "rule_agent": "Optional. Rule comparisons only send statistics on request.",
+          "booking_assist_mode": "For bookings without local suggestions. Automatic mode sends approved keywords, direction, category choices and anonymized split patterns when the review list opens. The agent may use external services. Always confirm before saving."
         }
       }
     },
     "abort": {
       "users_changed": "The user list has changed. Open the settings again."
+    },
+    "error": {
+      "agent_required": "Select an Assist agent or disable booking suggestions."
+    }
+  },
+  "selector": {
+    "booking_assist_mode": {
+      "options": {
+        "disabled": "Disabled",
+        "manual": "On request",
+        "automatic": "Automatic"
+      }
     }
   }
 }
