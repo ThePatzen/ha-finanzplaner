@@ -708,6 +708,34 @@ function ruleTestPanel() {
   return panel;
 }
 
+test("rule editor offers distinct sender, recipient and counterparty names and keeps partial text", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "rules";
+  panel._fetch = async (url) => Response.json(url === "/api/finanzplaner/rules?include_names=1"
+    ? { rules: [], names: { sender: ['Alex "Beispiel"'], recipient: ["<Verein>"], counterparty: ["Verein Nord"] } }
+    : {});
+  await panel._loadRules();
+  panel._ruleDraft = panel._ruleDraftFromRule({ conditions: { operator: "and", items: [
+    { sender: "Alex" }, { counterparty: "Verein" },
+    { operator: "or", items: [{ recipient: "Nord" }, { sender: "Kim" }] },
+  ] } });
+  const html = panel._ruleFormTemplate();
+  assert.match(html, /Absender enthält/);
+  assert.match(html, /Zahlungsempfänger enthält/);
+  assert.match(html, /list="rule-names-sender"/);
+  assert.equal(html.match(/id="rule-names-sender"/g).length, 1);
+  assert.match(html, /id="rule-names-sender"><option value="Alex &quot;Beispiel&quot;"/);
+  assert.match(html, /id="rule-names-recipient"><option value="&lt;Verein&gt;"/);
+  assert.match(html, /id="rule-names-counterparty"><option value="Verein Nord"/);
+  const items = utils.rulePayloadFromForm(panel._ruleDraft).conditions.items;
+  assert.equal(items[0].sender, "Alex");
+  assert.equal(items[1].counterparty, "Verein");
+  assert.equal(items[2].items[0].recipient, "Nord");
+  panel._ruleNames = {};
+  assert.match(panel._ruleFormTemplate(), /Noch keine Namen vorhanden/);
+  assert.doesNotMatch(panel._ruleFormTemplate(), /list="rule-names-/);
+});
+
 test("review badge, overview and tasks show the full queue when the month is clear", () => {
   const panel = ruleTestPanel();
   panel._data = { demo: false, unresolved_count: 0, unresolved_total: 0, unresolved_bookings: 7 };

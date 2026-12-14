@@ -48,8 +48,14 @@ CATALOG_VALUE_FIELDS = {
     "projects": "project",
 }
 MAX_CONDITION_DEPTH = 8
+_RULE_TEXT_FIELDS = {
+    "counterparty": "Die Gegenpartei",
+    "sender": "Der Absender",
+    "recipient": "Der Zahlungsempfänger",
+    "purpose_contains": "Der Verwendungszweckfilter",
+}
 RULE_CONDITION_FIELDS = (
-    "account_id", "counterparty", "purpose_contains", "direction",
+    "account_id", *_RULE_TEXT_FIELDS, "direction",
     "counterparty_account", "amount_min", "amount_max",
 )
 RULE_FIELDS = frozenset({
@@ -909,7 +915,7 @@ def _normalize_conditions(
             if value.startswith("…"):
                 raise ValueError("Bitte das Gegenkonto vollständig angeben.")
         else:
-            label = "Die Gegenpartei" if field == "counterparty" else "Der Verwendungszweckfilter"
+            label = _RULE_TEXT_FIELDS[field]
             value = _normalized_rule_text(value, label, required=True, max_length=160)
         items.append({field: value})
     if operator == "and" and minimum > maximum:
@@ -932,14 +938,6 @@ def rule_definition_key(rule: dict[str, object]) -> str:
     )
 
 
-def _purpose_conditions_overlap(left: dict[str, object], right: dict[str, object]) -> bool:
-    """Prüfe, ob zwei Verwendungszweckfilter dieselbe Buchung treffen können."""
-
-    return _contains_conditions_overlap(
-        left, right, "purpose_contains", "Der Verwendungszweckfilter"
-    )
-
-
 def _rule_conditions_overlap(left: dict[str, object], right: dict[str, object]) -> bool:
     """Prüfe, ob zwei Regelbedingungen dieselbe Buchung treffen können."""
 
@@ -957,8 +955,9 @@ def _rule_conditions_overlap(left: dict[str, object], right: dict[str, object]) 
     for rule, groups in ((left, left_groups), (right, right_groups)):
         if rule.get("counterparty") not in (None, "") or rule.get("counterparty_account") not in (None, ""):
             groups.add("counterparty")
-        if rule.get("purpose_contains") not in (None, ""):
-            groups.add("purpose")
+        for key in ("sender", "recipient", "purpose_contains"):
+            if rule.get(key) not in (None, ""):
+                groups.add(key)
         if rule.get("direction") not in (None, ""):
             groups.add("direction")
         if rule.get("amount_min") is not None or rule.get("amount_max") is not None:
@@ -967,25 +966,25 @@ def _rule_conditions_overlap(left: dict[str, object], right: dict[str, object]) 
     # Different matching dimensions are separate alternatives in the rule
     # catalog.  Treating every missing field as a wildcard creates noise such
     # as a payment-recipient rule conflicting with every purpose rule.
-    if left_groups and right_groups and not left_groups.intersection(right_groups):
+    shared = left_groups & right_groups
+    if left_groups and right_groups and not shared:
         return False
 
-    if "counterparty" in left_groups.intersection(right_groups):
-        if not _contains_conditions_overlap(left, right, "counterparty", "Die Gegenpartei"):
+    for field in shared.intersection(_RULE_TEXT_FIELDS):
+        if not _contains_conditions_overlap(left, right, field, _RULE_TEXT_FIELDS[field]):
             return False
+
+    if "counterparty" in shared:
         left_reference = normalize_account_reference(left.get("counterparty_account", ""))
         right_reference = normalize_account_reference(right.get("counterparty_account", ""))
         if left_reference and right_reference and left_reference != right_reference:
             return False
 
-    if "purpose" in left_groups.intersection(right_groups) and not _purpose_conditions_overlap(left, right):
-        return False
-
-    if "direction" in left_groups.intersection(right_groups):
+    if "direction" in shared:
         if left.get("direction") != right.get("direction"):
             return False
 
-    if "amount" in left_groups.intersection(right_groups):
+    if "amount" in shared:
         left_min = Decimal(str(left.get("amount_min") or 0))
         right_min = Decimal(str(right.get("amount_min") or 0))
         left_max = left.get("amount_max")
@@ -1010,7 +1009,7 @@ def _merge_branch(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]
             merged[key] = max(a, b)
         elif key == "amount_max":
             merged[key] = min(a, b)
-        elif key in ("counterparty", "purpose_contains"):
+        elif key in _RULE_TEXT_FIELDS:
             if not _contains_conditions_overlap(left, right, key, key):
                 return None
             merged[key] = max(a, b, key=len)
@@ -1208,7 +1207,7 @@ def _matching_conditions(
         else:
             field, value = next(iter(item.items()))
             actual = booking.get(field)
-            if field in ("counterparty", "purpose_contains"):
+            if field in _RULE_TEXT_FIELDS:
                 matches = value.casefold() in (actual or "").casefold()
             elif field == "amount_min":
                 matches = booking["amount"] >= Decimal(str(value))
@@ -1234,6 +1233,10 @@ def _rule_match_reason(hits: list[tuple[str, Any]], accounts: dict[str, Any]) ->
             reasons.append(f"Konto „{accounts[value].get('label') or value}“.")
         elif field == "counterparty":
             reasons.append(f"Gegenpartei enthält „{value}“.")
+        elif field == "sender":
+            reasons.append(f"Absender enthält „{value}“.")
+        elif field == "recipient":
+            reasons.append(f"Zahlungsempfänger enthält „{value}“.")
         elif field == "purpose_contains":
             reasons.append(f"Verwendungszweck enthält „{value}“.")
         elif field == "counterparty_account":
@@ -1309,6 +1312,8 @@ def rule_match_fields(booking: dict[str, Any]) -> dict[str, Any]:
         "counterparty": _normalized_match_text(
             booking.get("counterparty"), "Die Gegenpartei", required=False
         ),
+        "sender": _normalized_match_text(booking.get("sender"), "Der Absender", required=False),
+        "recipient": _normalized_match_text(booking_recipient(booking), "Der Zahlungsempfänger", required=False),
         "purpose_contains": _normalized_match_text(
             booking.get("purpose"), "Der Verwendungszweck", required=False
         ),
@@ -2889,6 +2894,9 @@ def booking_recipient(booking: dict[str, Any]) -> str | None:
     source = booking.get("source_data")
     if isinstance(source, dict) and source.get("format") == "CAMT.053":
         return _party_from_camt_source(source, "Cdtr")
+    # Local rule-analysis snapshots carry the extracted name without the source record.
+    if "recipient" in booking:
+        return str(booking.get("recipient") or "").strip() or None
     # Older records may only have a counterparty. On a credit this is the sender.
     if _overview_booking_amount(booking) < 0:
         return str(booking.get("counterparty") or "").strip() or None

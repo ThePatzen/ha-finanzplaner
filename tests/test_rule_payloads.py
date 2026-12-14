@@ -315,8 +315,8 @@ class RuleViewTests(unittest.TestCase):
             types.SimpleNamespace(domain="person", entity_id="person.alex"),
             types.SimpleNamespace(domain="light", entity_id="light.kitchen"),
         ]
-        async def run_job(job):
-            return job()
+        async def run_job(job, *args):
+            return job(*args)
 
         hass = types.SimpleNamespace(
             async_add_executor_job=run_job,
@@ -1066,12 +1066,41 @@ class RuleViewTests(unittest.TestCase):
         history = asyncio.run(self.http.BookingHistoryView().get(request))
         self.assertNotIn("conflicts", history["bookings"][0])
 
+    def test_rule_party_choices_and_reapplication_keep_sender_separate_from_payee(self):
+        data = self.coordinator.store.data
+        data["rules"] = []
+        prior, pending = data["bookings"]
+        prior.update(sender=" Alex  Beispiel ", counterparty="Tierschutz Nord")
+        pending.update(sender="alex beispiel", counterparty="Tierschutz Nord")
+        other = {**pending, "id": "other", "sender": "Kim", "purpose": "private text"}
+        data["bookings"].append(other)
+        history = self.http.RulesView()
+        self.assertNotIn("names", asyncio.run(history.get(self._request())))
+        request = self._request()
+        request.query = {"include_names": "1"}
+        names = asyncio.run(history.get(request))["names"]
+        self.assertEqual(names, {"sender": ["Alex Beispiel", "Kim"],
+                                 "counterparty": ["Tierschutz Nord"], "recipient": ["Tierschutz Nord"]})
+        payload = {"label": "Spenden", "priority": 150,
+                   "conditions": {"operator": "and", "items": [
+                       {"sender": "Alex Beispiel"}, {"counterparty": "Tierschutz"}]},
+                   "allocations": [{"target": "household", "share_percent": 100}]}
+        rule = asyncio.run(history.post(self._request(payload)))["rule"]
+        self.assertEqual(rule["conditions"], payload["conditions"])
+        result = asyncio.run(self.http.ApplyRulesView().post(self._request({})))
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(pending["matched_rule"]["rule_id"], rule["id"])
+        self.assertEqual(other["status"], "unresolved")
+        self.assertNotIn("matched_rule", prior)
+
     def test_nested_rule_masked_edit_export_and_reimport(self):
         payload = {
             "label": "Einkäufe", "priority": 120,
             "conditions": {"operator": "and", "items": [
                 {"account_id": "account-1"},
                 {"operator": "or", "items": [
+                    {"sender": "Testperson"},
+                    {"recipient": "Tierheim"},
                     {"counterparty_account": "TEST-REF-1234"},
                     {"purpose_contains": "Markt"},
                 ]},

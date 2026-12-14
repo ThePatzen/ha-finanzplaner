@@ -1847,7 +1847,8 @@ class FinanzplanerPanel extends HTMLElement {
     if (this._rulesRequest && !fresh) return this._rulesRequest;
     this._rulesLoading = true;
     this._rulesLoadFailed = false;
-    const request = Promise.all([RULES_URL, ACCOUNTS_URL, PERSONS_URL, PETS_URL, CATALOGS_URL].map(async (url) => {
+    const rulesUrl = this._view === "rules" ? `${RULES_URL}?include_names=1` : RULES_URL;
+    const request = Promise.all([rulesUrl, ACCOUNTS_URL, PERSONS_URL, PETS_URL, CATALOGS_URL].map(async (url) => {
       const response = await this._fetch(url);
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(apiErrorMessage(result, "Regeln oder Zuordnungsziele konnten nicht geladen werden."));
@@ -1860,6 +1861,7 @@ class FinanzplanerPanel extends HTMLElement {
       if (this._rulesRequest !== request) return;
       const [rules, accounts, persons, pets, catalogs] = results;
       this._rules = rules.rules || [];
+      this._ruleNames = rules.names || {};
       const ruleIds = new Set(this._rules.map((rule) => String(rule.id)));
       this._selectedRuleIds = new Set([...this._selectedRuleIds].filter((id) => ruleIds.has(id)));
       this._accounts = accounts.accounts || [];
@@ -2124,7 +2126,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._smartRequest = null;
     this._resetRuleEditor();
     this._ruleMessage = "";
-    const loading = this._loadRules();
+    const loading = this._loadRules({ fresh: true });
     this._render();
     this._focusContent();
     try { await loading; } catch { /* The rules status contains the load error. */ }
@@ -5801,6 +5803,13 @@ class FinanzplanerPanel extends HTMLElement {
       settings.options = Object.entries(directions).map(([key, label]) =>
         `<option value="${key}"${value === key ? " selected" : ""}>${label}</option>`
       ).join("");
+    } else if (["sender", "recipient", "counterparty"].includes(field)) {
+      if (this._ruleNames?.[field]?.length) {
+        settings.constraints += ` list="rule-names-${field}" autocomplete="off"`;
+        settings.help = "Namen auswählen oder einen Teil davon eingeben.";
+      } else {
+        settings.help = "Noch keine Namen vorhanden. Du kannst einen Teil des Namens eingeben.";
+      }
     } else if (field === "counterparty_account") {
       settings.constraints = 'required maxlength="80" autocomplete="off"';
       settings.help = "Gespeicherte Gegenkonten werden maskiert angezeigt.";
@@ -5859,6 +5868,23 @@ class FinanzplanerPanel extends HTMLElement {
     }).join(group.operator === "or" ? " ODER " : " UND ");
   }
 
+  _ruleNameLists(group) {
+    const fields = new Set();
+    function collect(items) {
+      for (const item of items) {
+        if (item.operator) collect(item.items);
+        else if (["sender", "recipient", "counterparty"].includes(item.field)) fields.add(item.field);
+      }
+    }
+    collect(group.items);
+    return [...fields].map((field) => {
+      const names = this._ruleNames?.[field] || [];
+      if (!names.length) return "";
+      return `<datalist id="rule-names-${field}">${names.map((name) =>
+        `<option value="${escapeHtml(name)}"></option>`).join("")}</datalist>`;
+    }).join("");
+  }
+
   _ruleFormTemplate() {
     const draft = this._ruleDraft;
     const disabled = this._ruleSubmitting ? " disabled" : "";
@@ -5882,6 +5908,7 @@ class FinanzplanerPanel extends HTMLElement {
           ${field("priority", "Priorität", { type: "number", constraints: 'required min="0" max="1000" step="1"', help: "0 bis 1000. Eine höhere Zahl hat Vorrang." })}
         </div></fieldset>
         ${this._ruleGroupTemplate(draft.conditions)}
+        ${this._ruleNameLists(draft.conditions)}
         <fieldset class="rule-fieldset" aria-describedby="rule-share-summary rule-allocations-error"${disabled}><legend>Aufteilungsvorlage</legend>
           <p class="rule-help">Jedes Ziel einmal wählen. Alle Anteile müssen zusammen 100 % ergeben. Es stehen aktive Stammdaten und Tiere zur Auswahl.</p>
           ${allocations}

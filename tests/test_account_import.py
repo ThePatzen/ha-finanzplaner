@@ -291,6 +291,28 @@ class BankImportViewTests(unittest.TestCase):
             booking["id"], self.http.booking_fingerprint(self.http.parse_camt053(raw)[0])
         )
 
+    def test_camt_rule_matches_debtor_and_creditor_on_incoming_payment(self):
+        self.coordinator.store.data["rules"] = [{
+            "id": "contribution", "label": "Beitrag", "active": True, "priority": 100,
+            "conditions": {"operator": "and", "items": [
+                {"sender": "Alex"}, {"counterparty": "Beispiel"}, {"recipient": "Verein"},
+            ]},
+            "allocations": [{"target": "household", "share_percent": 100}],
+        }]
+        raw = """<Document><BkToCstmrStmt><Stmt>
+          <Acct><Id><Othr><Id>TESTACCOUNT</Id></Othr></Id></Acct>
+          <Ntry><Amt Ccy="EUR">15</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <BookgDt><Dt>2026-03-05</Dt></BookgDt>
+            <NtryDtls><TxDtls><RltdPties>
+              <Dbtr><Nm>Alex Beispiel</Nm></Dbtr>
+              <Cdtr><Nm>Verein Nord</Nm></Cdtr>
+            </RltdPties></TxDtls></NtryDtls>
+          </Ntry>
+        </Stmt></BkToCstmrStmt></Document>"""
+        result = self._import("statement.xml", raw)
+        self.assertEqual(result["auto_assigned"], 1)
+        self.assertEqual(result["preview"][0]["matched_rule"]["rule_id"], "contribution")
+
     def test_mt940_import_exposes_missing_sender_as_empty_optional_value(self):
         self._import(
             "statement.sta",

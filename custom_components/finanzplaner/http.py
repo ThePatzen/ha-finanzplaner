@@ -2133,7 +2133,7 @@ async def _rule_analysis(coordinator, hass):
 
     # Copy only normalized fields, never uploaded bank files or source records.
     columns = ("id", "status", "amount", "direction", "currency", "booking_date",
-               "account_id", "counterparty", "counterparty_account", "purpose",
+               "account_id", "counterparty", "counterparty_account", "purpose", "sender",
                "allocations", "matched_rule", "duplicate_of", "transfer_id")
     bookings = []
     for row in store.data.get("bookings", []):
@@ -2142,6 +2142,7 @@ async def _rule_analysis(coordinator, hass):
         if row.get("matched_rule") or row.get("duplicate_of") or row.get("transfer_id"):
             continue
         snapshot = {field: row[field] for field in columns if field in row}
+        snapshot["recipient"] = booking_recipient(row)
         if isinstance(row.get("allocations"), list):
             snapshot["allocations"] = [dict(a) for a in row["allocations"] if isinstance(a, dict)]
             if len(snapshot["allocations"]) != len(row["allocations"]):
@@ -2346,6 +2347,22 @@ class RuleSuggestionsView(FinanzplanerView):
         return self.json({"rule": rule_payload(rule)})
 
 
+def _rule_party_names(bookings):
+    """Offer the same distinct names as the booking list, independent of its filters."""
+    names = {field: {} for field in ("sender", "recipient", "counterparty")}
+    for booking in bookings:
+        if not isinstance(booking, dict) or booking.get("status") == "duplicate":
+            continue
+        for field, unique in names.items():
+            value = booking_recipient(booking) if field == "recipient" else booking.get(field)
+            if not isinstance(value, str):
+                continue
+            name = " ".join(value.split())
+            if name and len(name) <= 160 and _mask_iban_occurrences(name) == name:
+                unique.setdefault(name.casefold(), name)
+    return {field: sorted(unique.values(), key=str.casefold) for field, unique in names.items()}
+
+
 class RulesView(FinanzplanerView):
     """List and create local booking-allocation rules."""
 
@@ -2382,7 +2399,13 @@ class RulesView(FinanzplanerView):
             payload = rule_payload(rule, account, sorted(partners.get(rule_id, ())))
             payload["open_conflict_count"] = counts.get(rule_id, 0)
             projected.append(payload)
-        return self.json(_response_payload({"rules": projected}))
+        result = {"rules": projected}
+        if getattr(request, "query", {}).get("include_names") == "1":
+            bookings = coordinator.store.data.get("bookings", [])
+            result["names"] = await request.app["hass"].async_add_executor_job(
+                _rule_party_names, list(bookings)
+            )
+        return self.json(_response_payload(result))
 
     async def post(self, request: web.Request) -> web.Response:
         coordinator = _coordinator(request.app["hass"])

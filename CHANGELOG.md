@@ -8,6 +8,27 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## [0.28.0] – 2026-12-14
+
+### Regeln nach Absender und Zahlungsempfänger
+
+- Unter **Regeln → Regel anlegen** kannst du mit **Absender enthält** und
+  **Zahlungsempfänger enthält** beide Seiten einer Buchung getrennt prüfen.
+  Ein Konto musst du dafür nicht auswählen.
+- Für Absender, Zahlungsempfänger und Gegenpartei schlägt der Finanzplaner
+  passende Namen aus der Buchungshistorie vor. Du kannst einen Namen auswählen
+  oder einen Teil davon eingeben.
+- Kombiniere beispielsweise **Absender enthält** und **Gegenpartei enthält**
+  mit **UND**, um Zahlungen verschiedener Personen an denselben Verein
+  unterschiedlich zuzuordnen. Fehlt der geprüfte Name in der Buchung,
+  trifft die jeweilige Bedingung nicht zu.
+
+### Update
+
+- Erstelle ein Backup und starte Home Assistant nach dem Update neu.
+- Bestehende Regeln und bestätigte Buchungen bleiben unverändert. Für offene
+  Buchungen kannst du nach dem Speichern **Regeln erneut anwenden** wählen.
+
 ## [0.27.0] – 2026-12-14
 
 ### KI-Prüfung über alle offenen Buchungen

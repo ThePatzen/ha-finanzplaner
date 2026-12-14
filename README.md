@@ -5,7 +5,7 @@ Planung mit importierten Buchungen und sieh, welche Zahlungen als Nächstes
 fällig sind. Finanzplaner läuft lokal in Home Assistant und braucht keinen
 Onlinebanking-Zugang.
 
-[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.27.0](CHANGELOG.md)
+[Installation](#installation) · [Plan-Ist-Abgleich](#beträge-abgleich-und-prognosen) · [Bankimport](#konten-und-bankimport) · [Automationen](#warnungen-in-home-assistant) · [Änderungen in 0.28.0](CHANGELOG.md)
 
 ![Finanzplaner – gemeinsamer Haushaltsüberblick](assets/finanzplaner-hacs.png)
 
@@ -217,9 +217,9 @@ CAMT-Daten. Fehlt der Empfängername, zeigt die Liste das bekannte
 Empfängerkonto oder „Zahlungsempfänger nicht erkannt“. Fehlt bei MT940
 der Absender, steht dort „Nicht vorhanden“.
 
-Für Regeln und Duplikaterkennung bleibt die **Gegenpartei** maßgeblich.
-Bei Gutschriften ist das in der Regel der Absender, bei Abbuchungen der
-Zahlungsempfänger. Bestehende Regeln funktionieren unverändert.
+Die **Gegenpartei** ist bei Gutschriften in der Regel der Absender und bei
+Abbuchungen der Zahlungsempfänger. In Regeln kannst du beide Namen auch
+getrennt prüfen. Bestehende Regeln und die Duplikaterkennung bleiben unverändert.
 
 Wenn die CAMT-Kontoreferenz des Absenders oder Empfängers zu einem konfigurierten Konto passt, zeigen `Buchungen` und `Buchungen prüfen` die jeweilige Kontobezeichnung direkt neben Absender beziehungsweise Zahlungsempfänger; das Detail-Popup führt beide Konten weiterhin getrennt auf. Die Kontoreferenzen bleiben in Oberfläche und API maskiert; externe Gegenparteien werden weiterhin nur als Absender beziehungsweise Zahlungsempfänger angezeigt.
 
@@ -359,7 +359,14 @@ So ordnest du beispielsweise Ausgaben eines Händlers auf einem bestimmten Konto
 2. Füge eine Gruppe mit **ODER** hinzu. Trage dort den Händlernamen unter `Gegenpartei enthält` und ein typisches Kürzel unter `Verwendungszweck enthält` ein.
 3. Lege die Aufteilung fest und speichere die Regel. Jedes Ziel darf einmal vorkommen. Die Anteile müssen zusammen 100 Prozent ergeben.
 
-Der Finanzplaner vergleicht Konto-IDs exakt. Bei Gegenpartei und Verwendungszweck sucht er nach Textabschnitten und ignoriert Groß- und Kleinschreibung sowie überzählige Leerzeichen. Auch wenn mehrere Alternativen zutreffen, zählt die Regel einmal.
+Für eine Regel nach Namen wähle **Absender enthält**, **Zahlungsempfänger
+enthält** oder **Gegenpartei enthält**. Wähle einen Namen aus den importierten
+Buchungen oder gib einen Teil des Namens ein. So kannst du beispielsweise mit
+**UND** den Absender „Alex Beispiel“ mit der Gegenpartei „Tierheim“ kombinieren.
+Das Konto kannst du weglassen. Fehlt der geprüfte Name in der Buchung, trifft
+die Bedingung nicht zu.
+
+Der Finanzplaner vergleicht Konto-IDs exakt. Bei Namen und Verwendungszweck sucht er nach Textabschnitten und ignoriert Groß- und Kleinschreibung sowie überzählige Leerzeichen. Auch wenn mehrere Alternativen zutreffen, zählt die Regel einmal.
 
 Die Regelübersicht gruppiert die Regeln nach Konto und blendet die wiederholte Konto-Spalte aus. Die Kontogruppen werden alphabetisch angezeigt; innerhalb einer Gruppe entspricht die Reihenfolge dem Matching: höchste Priorität zuerst, bei gleicher Priorität alphabetisch nach Regelname.
 
@@ -371,7 +378,7 @@ Für eine offene Buchung prüft Finanzplaner nur aktive Regeln. Die Regel mit de
 
 Die Prüfliste nennt bei einem `Regelkonflikt` die passenden Regeln und ihre gemeinsame Priorität. In der Regelliste siehst du die Konfliktpartner und die Anzahl der betroffenen offenen Buchungen. So erkennst du auch, wenn eine Regel für die Gegenpartei und eine andere für den Verwendungszweck dieselbe Buchung treffen. Duplikate und bereits übernommene Buchungen zählen nicht mit. Die Regelliste warnt weiterhin vor möglichen Überschneidungen, auch wenn noch keine offene Buchung betroffen ist.
 
-Regelnamen dürfen bis zu 120 Zeichen enthalten, Gegenpartei und Verwendungszweckfilter jeweils bis zu 160. Die Priorität ist eine ganze Zahl von 0 bis 1000. Jeder Anteil liegt zwischen 0,01 und 100,00 Prozent und hat höchstens zwei Nachkommastellen. Lange Verwendungszwecke einer Buchung verhindern das Matching nicht. Ist eine passende Regel mit höchster Priorität ungültig, bleibt die Buchung mit dem konkreten Prüfgrund ungeklärt; eine niedrigere Regel übernimmt nicht ersatzweise.
+Regelnamen dürfen bis zu 120 Zeichen enthalten, Namens- und Verwendungszweckfilter jeweils bis zu 160. Die Priorität ist eine ganze Zahl von 0 bis 1000. Jeder Anteil liegt zwischen 0,01 und 100,00 Prozent und hat höchstens zwei Nachkommastellen. Lange Verwendungszwecke einer Buchung verhindern das Matching nicht. Ist eine passende Regel mit höchster Priorität ungültig, bleibt die Buchung mit dem konkreten Prüfgrund ungeklärt; eine niedrigere Regel übernimmt nicht ersatzweise.
 
 Eindeutige Treffer werden beim Bankimport automatisch gespeichert. Die Buchung enthält dabei einen Snapshot aus Regel-ID, Regelname, Treffergrund und Übernahmezeitpunkt. Nach dem Anlegen oder Ändern einer Regel kannst du in `Buchungen prüfen` mit `Regeln erneut anwenden` alle derzeit ungeklärten Buchungen noch einmal auswerten. Bereits übernommene Buchungen werden dabei nicht verändert; Konflikte und ungeklärte Treffer bleiben zur manuellen Prüfung offen.
 
@@ -389,7 +396,7 @@ Wird eine bereits bekannte Bankbuchung erneut importiert, bleibt die ursprüngli
 
 Regeln und Vorschläge verarbeitet Finanzplaner lokal in Home Assistant. Vollständige Kontoreferenzen bleiben im lokalen Speicher; Oberfläche und normale API-Antworten zeigen nur maskierte Kontodaten. Der ausdrücklich ausgelöste Regel-JSON-Export enthält die vollständige Gegenkonto-Bedingung, damit ein Reimport die Regel nicht verändert.
 
-Regeln können neben Konto, Gegenpartei und Verwendungszweck auch die `Richtung` (`Einnahme` oder `Ausgabe`), ein maskiertes `Gegenkonto` (`counterparty_account`) sowie eine inklusive `Betragsspanne` mit `Mindestbetrag` (`amount_min`) und `Höchstbetrag` (`amount_max`) enthalten. Eine Regel benötigt mindestens eine dieser Bedingungen; die Betragsgrenzen werden gegen den absoluten Buchungsbetrag geprüft.
+Regeln können neben Konto, Absender, Zahlungsempfänger, Gegenpartei und Verwendungszweck auch die `Richtung` (`Einnahme` oder `Ausgabe`), ein maskiertes `Gegenkonto` (`counterparty_account`) sowie eine inklusive `Betragsspanne` mit `Mindestbetrag` (`amount_min`) und `Höchstbetrag` (`amount_max`) enthalten. Eine Regel benötigt mindestens eine dieser Bedingungen; die Betragsgrenzen werden gegen den absoluten Buchungsbetrag geprüft.
 
 ## Buchungen aufteilen
 

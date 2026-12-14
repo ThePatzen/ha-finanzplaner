@@ -149,6 +149,40 @@ class RuleMatchingTests(unittest.TestCase):
         self.assertEqual(booking, booking_before)
         return result
 
+    def test_sender_and_recipient_match_their_own_side_in_nested_conditions(self):
+        core = load_core()
+        rule = self._rule("parties")
+        rule.pop("account_id")
+        rule.pop("counterparty")
+        rule["conditions"] = {"operator": "and", "items": [
+            {"sender": "alex beispiel"}, {"operator": "or", "items": [
+                {"recipient": "Tierschutz"}, {"recipient": "Tierheim"},
+            ]},
+        ]}
+        def match(**booking):
+            return core.rule_suggestion(booking, [rule], accounts={}, valid_targets={"household"},
+                                        catalogs={}, pets={})
+
+        credit = dict(amount=10, sender="Alex   Beispiel", counterparty="Alex Beispiel",
+                      recipient="Verein Tierschutz")
+        result = match(**credit)
+        self.assertEqual(result["status"], "suggested")
+        self.assertIn("Absender enthält", result["suggestion"]["reason"])
+        self.assertIn("Zahlungsempfänger enthält", result["suggestion"]["reason"])
+        self.assertNotIn("Tierheim", result["suggestion"]["reason"])
+        for change in ({"sender": None}, {"recipient": None}, {"sender": "Tierheim", "recipient": "Alex Beispiel"}):
+            self.assertEqual(match(**{**credit, **change})["status"], "unresolved")
+        debit = dict(amount=-10, sender="Alex Beispiel", counterparty="Tierheim Nord")
+        self.assertEqual(match(**debit)["status"], "suggested")
+        self.assertEqual(match(**debit, source_data={"format": "CAMT.053"})["status"], "unresolved")
+
+    def test_sender_filters_distinguish_same_payee_in_conflict_index(self):
+        rules = [{**self._rule(str(i)), "sender": name} for i, name in enumerate(
+            ("Alex", "Alex Beispiel", "Kim"))]
+        index = load_core().rule_conflict_index(rules)
+        self.assertEqual(set(index["0"]), {"1"})
+        self.assertFalse(index.get("2"))
+
     def test_groups_match_once_and_only_explain_actual_alternatives(self):
         rule = self._rule("group")
         rule.pop("account_id")

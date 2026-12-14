@@ -211,6 +211,8 @@ export function acceptSuggestionDraft(booking, current) {
 export const conditionLabels = {
   account_id: "Konto",
   counterparty: "Gegenpartei enthält",
+  sender: "Absender enthält",
+  recipient: "Zahlungsempfänger enthält",
   purpose_contains: "Verwendungszweck enthält",
   direction: "Richtung",
   counterparty_account: "Gegenkonto",
