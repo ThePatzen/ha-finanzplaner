@@ -8,6 +8,25 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
+## Unveröffentlicht
+
+- Die Buchungshistorie zeigt bis zu drei begründete Vorschläge. Der
+  Finanzplaner erkennt Händler, regelmäßige Zahlungen, mögliche Erstattungen
+  und eindeutige Umbuchungspaare. Du entscheidest über die Übernahme.
+- Die Vorschlagsstatistik zeigt Abdeckung, Übernahmen, Korrekturen und
+  Ablehnungen. Die lokale Speicherung wird auf Schema 6 aktualisiert.
+- Optional darf Assist bei fehlendem lokalem Vorschlag auch automatisch
+  nach der Gegenpartei oder dem Kartenhändler suchen. Die zusätzliche
+  Freigabe ist standardmäßig deaktiviert.
+- Kartenzahlungen wie „HoT Telekom“ liefern Hinweise auf Kommunikation.
+  Assist unterscheidet gleichnamige Kategorien mit Hilfe ihrer Oberkategorie.
+- Bei einzelnen Buchungen kannst du Absender und Empfänger einschließlich
+  Privatnamen für eine Websuche durch den Assist-Agenten freigeben.
+- Das lokale KI-Abfrageprotokoll zeigt Anfragen, gemeldete Websuchen,
+  Antworten und Fehler für die letzten 200 Aufrufe.
+- Das lokale neuronale Netz lernt zusätzlich aus geprüften Beispielen
+  aktiver Regeln. Gespeicherte KI-Entwürfe zählen mit der endgültigen Aufteilung.
+
 ## [0.28.0] – 2026-12-14
 
 ### Regeln nach Absender und Zahlungsempfänger

@@ -101,6 +101,7 @@ async def check_access(hass, entry, session, api):
         flow = await options.async_init(entry.entry_id)
         schema = flow["data_schema"].schema
         assert "rule_agent" in schema
+        assert "booking_assist_web" in schema
         assert schema["booking_assist_mode"].config["options"] == ["disabled", "manual", "automatic"]
         selector = schema["allowed_user_ids"]
         assert {o["value"] for o in selector.config["options"]} == {member_id, other_id}
@@ -109,12 +110,14 @@ async def check_access(hass, entry, session, api):
         submitted = {"allowed_user_ids": selected, "rule_agent": "conversation.test"} if selected else {}
         if mode != "disabled":
             submitted["booking_assist_mode"] = mode
+            submitted["booking_assist_web"] = True
         result = await options.async_configure(flow["flow_id"], user_input=submitted)
         assert result["type"] == "create_entry", result["type"]
         await hass.async_block_till_done()
         assert entry.options["allowed_user_ids"] == selected
         assert entry.options.get("rule_agent") == submitted.get("rule_agent")
         assert entry.options.get("booking_assist_mode") == mode
+        assert entry.options["booking_assist_web"] is (mode == "automatic")
 
     admin_id, admin = await create_login("Admin", GROUP_ID_ADMIN)
     member_id, member = await create_login("Alex", GROUP_ID_USER)
@@ -158,6 +161,12 @@ async def check_access(hass, entry, session, api):
     await check_overview(other, 403)
     await configure([member_id], "manual")
     await configure([member_id], "automatic")
+    async with session.get(f"{api}/assist-log", headers=member) as response:
+        assert response.status == 200 and (await response.json())["entries"] == []
+    async with session.get(f"{api}/bookings", headers=member) as response:
+        page = await response.json()
+        assert response.status == 200 and page["assist"]["web"] is True
+        assert page["prediction_stats"]["accepted"] == 0
     async with session.get(f"{api}/rules/suggestions", headers=member) as response:
         assert response.status == 200
         assert (await response.json())["agent"] == "conversation.test"

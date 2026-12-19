@@ -21,10 +21,12 @@
         "data": {
           "allowed_user_ids": "Weitere Benutzer",
           "rule_agent": "Assist-Agent (z. B. Codex Assist)",
+          "booking_assist_web": "Namen automatisch online prüfen",
           "booking_assist_mode": "KI-Vorschläge für Buchungen"
         },
         "data_description": {
           "rule_agent": "Optional. Beim Regelvergleich werden auf Anfrage nur Statistiken gesendet.",
+          "booking_assist_web": "Im Modus „Automatisch“ darf der Agent die Gegenpartei (auch Privatnamen) oder den Kartenhändler bei externen Diensten suchen. Namen stehen im gemeinsamen lokalen Protokoll. Es können Kosten entstehen.",
           "booking_assist_mode": "Für Buchungen ohne lokalen Vorschlag. Bei „Automatisch“ sendet die Prüfliste beim Öffnen ausgewählte Begriffe, Richtung, Kategorieoptionen und anonymisierte Aufteilungsmuster. Der Agent kann externe Dienste nutzen. Du bestätigst jede Zuordnung selbst."
         }
       }

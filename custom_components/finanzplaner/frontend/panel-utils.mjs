@@ -179,7 +179,7 @@ export function ruleSelectionState(rules = [], selectedIds = []) {
 export function suggestionDraft(booking, current = []) {
   const suggestion = booking?.status === "suggested" ? booking.suggestion
     : booking?.status === "unresolved" && !conflictRuleIds(booking).length ? booking.smart_suggestion : null;
-  if (["similarity", "keyword", "assist"].includes(suggestion?.source) && suggestion.category_id) {
+  if (["similarity", "keyword", "merchant", "recurring", "refund", "assist"].includes(suggestion?.source) && suggestion.category_id) {
     if (!current.some((row) => !row.category_id && !row.category)) return [];
     return current.map((row) => row.category_id || row.category
       ? { ...row } : { ...row, category_id: suggestion.category_id });

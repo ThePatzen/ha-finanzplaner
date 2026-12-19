@@ -36,6 +36,7 @@ def empty_data(household_name: str = DEFAULT_HOUSEHOLD_NAME) -> dict[str, Any]:
         "imports": [],
         "rules": [],
         "dismissed_rule_suggestions": [],
+        "prediction_feedback": {},
         "goals": [],
         "scenarios": [],
     }
@@ -567,7 +568,7 @@ def migrate_store_data(
 ) -> dict[str, object]:
     """Upgrade legacy data without rewriting explicit v2 account links."""
 
-    if isinstance(stored, dict) and stored.get("version") in (2, 3, 4, STORAGE_VERSION):
+    if isinstance(stored, dict) and stored.get("version") in (2, 3, 4, 5, STORAGE_VERSION):
         return normalize_current_store_data(stored, household_name)
 
     data: dict[str, Any] = deepcopy(empty_data(household_name))
@@ -633,6 +634,7 @@ def migrate_store_data(
 
     data["version"] = STORAGE_VERSION
     _normalize_original_uploads(data)
+    _normalize_feedback(data)
     _normalize_imports(data)
     _normalize_pets(data)
     pets = _pet_by_id(data)
@@ -643,6 +645,34 @@ def migrate_store_data(
     _normalize_catalogs(data)
     _link_catalog_references(data)
     return data
+
+
+def _normalize_feedback(data):
+    """Version 5 has no decision history. Never infer consent from existing allocations."""
+    feedback = data.get("prediction_feedback")
+    data["prediction_feedback"] = {}
+    if not isinstance(feedback, dict):
+        return
+
+    def valid(item):
+        return (isinstance(item, dict) and isinstance(item.get("source"), str)
+                and any(item.get(k) for k in ("category_id", "split", "peer"))
+                and all(item.get(k) is None or isinstance(item[k], str) for k in ("category_id", "split", "peer")))
+
+    for booking in data["bookings"]:
+        if not isinstance(booking, dict):
+            continue
+        key = booking.get("id")
+        record = feedback.get(key) if isinstance(key, str) else None
+        if not isinstance(record, dict):
+            continue
+        normalized = {}
+        if valid(record.get("choice")):
+            normalized["choice"] = record["choice"]
+        if isinstance(record.get("rejected"), list):
+            normalized["rejected"] = [item for item in record["rejected"] if valid(item)]
+        if normalized:
+            data["prediction_feedback"][key] = normalized
 
 
 def normalize_current_store_data(
@@ -703,6 +733,7 @@ def normalize_current_store_data(
 
     data["version"] = STORAGE_VERSION
     _normalize_original_uploads(data)
+    _normalize_feedback(data)
     _normalize_imports(data)
     _normalize_pets(data)
     pets = _pet_by_id(data)
@@ -728,7 +759,7 @@ class FinanceStore:
                 old_minor_version: int,
                 old_data: dict[str, object],
             ) -> dict[str, object]:
-                if old_major_version in (2, 3, 4):
+                if old_major_version in (2, 3, 4, 5):
                     return normalize_current_store_data(old_data, household_name)
                 if old_major_version != 1:
                     raise NotImplementedError(

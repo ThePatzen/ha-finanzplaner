@@ -35,6 +35,98 @@ class SmartRulesTests(unittest.TestCase):
         return [*examples, {**self.open, "counterparty": "Neuer Laden", "purpose": "Tierfutter Hund",
                             "amount": -21.01}]
 
+    def test_communication_from_card_text_and_distinct_hierarchical_assist_choices(self):
+        self.refs["catalogs"]["categories"] = [
+            {"id": "tel", "label": "Kommunikation"}, {"id": "shop", "label": "Shopping"},
+            {"id": "online", "label": "Amazon", "parent_id": "shop"}, {"id": "direct", "label": "Amazon"},
+        ]
+        row = {**self.open, "counterparty": "", "purpose": "E-COMM 10:35HOT TELEKOM"}
+        result = smart_rules.analyze([row], [], set(), booking_assist=True, **self.refs)
+        self.assertEqual(result["hints"]["open"]["category_id"], "tel")
+        query = result["booking_requests"]["open"]
+        self.assertFalse(query.needs_topic)
+        self.assertIn("Mobilfunk", query.summary)
+        self.assertIn("Shopping › Amazon", query.summary)
+        self.assertIn("K4 Amazon", query.summary)
+        self.assertEqual(query.names, {"merchant": "HOT TELEKOM"})
+        self.assertNotIn("HOT TELEKOM", query.prompt())
+        for text in ("HOT", "HOTEL", "Buchung 999TELEKOM", "SPARENZU 10:35HOT TELEKOM"):
+            self.assertFalse(self.analyze([{**row, "purpose": text}])["hints"])
+        self.assertFalse(self.analyze([{**row, "amount": 20}])["hints"])
+
+    def test_history_ranks_three_categories_and_detects_a_regular_payment(self):
+        self.refs["catalogs"]["categories"] = [{"id": name, "label": name} for name in "ABCD"]
+        rows = [booking(i, amount, counterparty="Anbieter GmbH", purpose=f"Beleg {i}", booking_date=day,
+                        allocations=[{"target": "household", "amount": amount, "category_id": key}])
+                for i, (day, key, amount) in enumerate((
+                    ("2026-03-01", "B", 10), ("2026-02-01", "B", 10),
+                    ("2026-02-03", "A", 30), ("2026-01-03", "C", 40), ("2026-03-10", "D", 80)))]
+        current = {**self.open, "counterparty": "Anbieter", "amount": -10, "booking_date": "2026-04-01"}
+        options = self.analyze(rows + [current])["predictions"]["open"]
+        self.assertEqual(len(options), 3)
+        self.assertEqual((options[0]["source"], options[0]["category_id"]), ("recurring", "B"))
+        self.assertIn("monatlich", options[0]["reason"])
+        self.assertNotIn("allocations", options[0])
+        for changes in ({"account_id": "b"}, {"counterparty": "Anderer"}, {"transfer_id": "t"},
+                        {"duplicate_of": "cancel"}, {"amount": 12}):
+            self.assertFalse(self.analyze(rows + [{**current, **changes}])["predictions"])
+
+    def test_card_fingerprint_preserves_roundups_and_requires_precise_atm_format(self):
+        self.refs["catalogs"]["categories"] = [{"id": "cash", "label": "Bargeld"}, {"id": "shop", "label": "Einkauf"}]
+        for text in ("SB-AUSZAHLUNG", "AUTOMAT 123456 K2 03.04. 09:00"):
+            self.assertEqual(self.analyze([{**self.open, "purpose": text}])["hints"]["open"]["category_id"], "cash")
+        for text in ("Parkautomat", "Automat", "AUTOMAT TEST"):
+            self.assertFalse(self.analyze([{**self.open, "purpose": text}])["hints"])
+        prior = booking("old", counterparty="", purpose="E-COMM 12:45MUSTERLADEN 345",
+                        allocations=[{"target": "household", "amount": 20, "category_id": "shop"}])
+        row = {**self.open, "counterparty": "", "purpose": "E-COMM 19:23MUSTERLADEN 234"}
+        self.assertEqual(self.analyze([prior, row])["predictions"]["open"][0]["category_id"], "shop")
+        self.assertFalse(self.analyze([prior, {**row, "purpose": "SPARENZU " + row["purpose"]}])["predictions"])
+
+    def test_roundups_never_create_a_purchase_rule_or_vote_on_a_regular_purchase(self):
+        rows = [booking(i, counterparty="Beispiel", purpose=f"SPARENZU Tierhandel Beispiel {i}")
+                for i in range(4)]
+        current = {**self.open, "counterparty": "Anderer", "purpose": "Tierhandel Beispiel"}
+        result = self.analyze([*rows, current])
+        self.assertNotIn("open", result["hints"])
+        self.assertNotIn("open", result["predictions"])
+        self.assertTrue(all(not option["open"] for suggestion in result["suggestions"]
+                            for option in suggestion["variants"]))
+        reverse = self.analyze([*self.rows, {**self.open, "purpose": "SPAREN ZU Markt"}])
+        self.assertFalse(reverse["hints"])
+        self.assertFalse(reverse["suggestions"])
+
+    def test_shared_payment_text_does_not_replace_a_different_known_merchant(self):
+        old = booking("old", counterparty="Anbieter Nord", purpose="Wartungsvertrag",
+                      allocations=[{"target": "household", "amount": 20, "category_id": "food"}])
+        row = {**self.open, "counterparty": "Anbieter West", "purpose": "Wartungsvertrag"}
+        self.assertNotIn("open", self.analyze([old, row])["predictions"])
+
+    def test_refund_needs_merchant_and_unique_prior_payment_in_date_window(self):
+        old = booking("old", counterparty="Beispiel", booking_date="2026-02-20",
+                      allocations=[{"target": "household", "amount": 20, "category_id": "food"}])
+        row = {**self.open, "counterparty": "Beispiel", "amount": 20, "purpose": "Retoure"}
+        result = self.analyze([old, row])["predictions"]["open"][0]
+        self.assertEqual(result["source"], "refund")
+        self.assertIn("20.02.2026", result["reason"])
+        self.assertFalse(self.analyze([old, {**old, "id": "second"}, row])["predictions"])
+        for changes in ({"amount": 21}, {"booking_date": "2027-03-01"}, {"counterparty": "Anderer"}):
+            self.assertFalse(self.analyze([old, {**row, **changes}])["predictions"])
+
+    def test_correction_of_keyword_and_rejection_are_negative_examples(self):
+        self.refs["catalogs"]["categories"] = [{"id": "cash", "label": "Bargeld"},
+                                                {"id": "food", "label": "Lebensmittel"}]
+        old = booking("old", counterparty="Billa", allocations=[
+            {"target": "household", "amount": 20, "category_id": "cash"}])
+        row = {**self.open, "counterparty": "Billa"}
+        feedback = {"old": {"choice": {"source": "keyword", "category_id": "food"}}}
+        result = smart_rules.analyze([old, row], [], set(), feedback=feedback, **self.refs)
+        self.assertNotIn("open", result["hints"])
+        self.assertEqual([x["category_id"] for x in result["predictions"]["open"]], ["cash"])
+        feedback["open"] = {"rejected": [{"source": "merchant", "category_id": "cash"}]}
+        result = smart_rules.analyze([old, row], [], set(), feedback=feedback, **self.refs)
+        self.assertNotIn("open", result["predictions"])
+
     def test_keywords_match_active_categories_without_training_and_only_return_safe_evidence(self):
         self.refs["catalogs"]["categories"] = [
             {"id": "fuel", "label": "Kraftstoff"}, {"id": "salary", "label": "Gehalt"},
@@ -193,7 +285,40 @@ class SmartRulesTests(unittest.TestCase):
             self.assertEqual([b["id"] for b in variant["open"]], matching)
         self.assertFalse(self.analyze(rows, dismissed=[item["id"]])["hints"])
 
-    def test_automatic_transfers_duplicates_and_existing_rules_are_not_training_data(self):
+    def test_current_rules_train_similarity_but_never_vote_or_seed_new_rules(self):
+        rows = []
+        rules = []
+        for i, merchant in enumerate(("Musterladen", "Testbetrieb", "Beispielfirma")):
+            target = "person.test" if i else "household"
+            rules.append({"id": merchant, "label": merchant, "active": True, "counterparty": merchant,
+                          "allocations": [{"target": target, "share_percent": 100}]})
+            rows.extend(booking(f"{i}-{j}", counterparty=merchant, purpose="Fahrrad",
+                                target=target, matched_rule={"rule_id": merchant}) for j in range(8))
+        rows.append({**self.open, "counterparty": "Anderer Laden", "purpose": "Fahrrad"})
+        result = self.analyze(rows, rules)
+        self.assertEqual(result["training_count"], 0)
+        self.assertEqual(result["rule_training_count"], 9)
+        self.assertTrue(result["model_used"])
+        self.assertFalse(result["hints"])
+        self.assertFalse(result["suggestions"])
+        self.assertEqual(result, self.analyze(rows, rules))
+
+    def test_rule_training_rechecks_allocations_references_conflicts_and_origin(self):
+        rule = {"id": "r", "label": "Markt", "active": True, "counterparty": "Markt", "priority": 0,
+                "allocations": [{"target": "household", "share_percent": 100}]}
+        row = booking("match", matched_rule={"rule_id": "r"})
+        self.assertEqual(self.analyze([row], [rule])["rule_training_count"], 1)
+        self.assertEqual(self.analyze([booking("manual")], [rule])["rule_training_count"], 1)
+        for rules in ([], [{**rule, "active": False}], [{**rule, "id": "other"}],
+                      [rule, {**rule, "id": "conflict"}], [{**rule, "counterparty": "Anders"}],
+                      [{**rule, "allocations": [{"target": "person.missing", "share_percent": 100}]}]):
+            result = self.analyze([row], rules)
+            self.assertEqual((result["training_count"], result["rule_training_count"]), (0, 0))
+        for change in ({"allocations": [{"target": "person.test", "amount": 20}]}, {"duplicate_of": "dup"},
+                       {"currency": "USD"}, {"transfer_id": "transfer"}, {"account_id": "missing"}):
+            self.assertEqual(self.analyze([{**row, **change}], [rule])["rule_training_count"], 0)
+
+    def test_transfers_duplicates_and_conflicting_rules_are_not_training_data(self):
         rows = [*self.rows[:2], booking(4, matched_rule={"rule_id": "r"}), booking(5, transfer_id="t"),
                 booking(6, status="duplicate"), booking(7, duplicate_of="0")]
         self.assertEqual(self.analyze(rows)["suggestions"], [])

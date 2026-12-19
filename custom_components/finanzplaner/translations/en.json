@@ -21,10 +21,12 @@
         "data": {
           "allowed_user_ids": "Additional users",
           "rule_agent": "Assist agent (e.g. Codex Assist)",
+          "booking_assist_web": "Automatic web search for names",
           "booking_assist_mode": "Booking suggestions"
         },
         "data_description": {
           "rule_agent": "Optional. Rule comparisons only send statistics on request.",
+          "booking_assist_web": "In automatic mode the agent may search for the other party (including private names) or a card merchant using external services. Names are stored in the shared local history. Costs may apply.",
           "booking_assist_mode": "For bookings without local suggestions. Automatic mode sends approved keywords, direction, category choices and anonymized split patterns when the review list opens. The agent may use external services. Always confirm before saving."
         }
       }

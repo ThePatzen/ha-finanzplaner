@@ -44,6 +44,8 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
         AccountView,
         ApplyRulesView,
         BookingAllocationsView,
+        PredictionView,
+        AssistLogView,
         BookingAssistView,
         BookingDetailsView,
         BookingDeleteView,
@@ -113,6 +115,8 @@ async def async_setup(hass: Any, config: dict[str, Any]) -> bool:
     hass.http.register_view(BookingDeleteView)
     hass.http.register_view(BookingExportView)
     hass.http.register_view(BookingHistoryView)
+    hass.http.register_view(PredictionView)
+    hass.http.register_view(AssistLogView)
     hass.http.register_view(BookingAssistView)
     hass.http.register_view(BookingTargetRepairView)
     hass.http.register_view(BookingUnresolveView)

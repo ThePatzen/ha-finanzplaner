@@ -74,6 +74,13 @@ function apiErrorMessage(body, fallback) {
   return typeof body?.message === "string" && body.message ? body.message : fallback;
 }
 
+const partyLabels = { sender: "Absender", recipient: "Empfänger", merchant: "Kartenhändler" };
+const predictionLabels = {
+  merchant: "Händlerverlauf", recurring: "Wiederkehrende Zahlung", refund: "Erstattung",
+  transfer: "Umbuchung", pattern: "Aufteilungsmuster", keyword: "Begriff",
+  similarity: "Ähnliche Buchungen", assist: "KI-Vorschlag",
+};
+
 const assistReasons = {
   disabled: "KI-Vorschläge sind deaktiviert. Wähle in den Finanzplaner-Einstellungen einen Assist-Agenten und einen Modus.",
   analysis: "Die lokale Analyse ist fehlgeschlagen. Lade die Buchungshistorie neu.",
@@ -819,6 +826,20 @@ const styles = `
   .assist-progress p { margin: 0.3rem 0 0; white-space: pre-line; overflow-wrap: anywhere; }
   .assist-progress progress { display: block; margin-block-start: 0.55rem; inline-size: min(100%, 30rem); accent-color: var(--fp-navy); }
   .assist-progress .section-action { white-space: normal; }
+  .assist-log { margin-block: 0.75rem; min-inline-size: 0; overflow-wrap: anywhere; }
+  .assist-log summary, .assist-names summary { cursor: pointer; padding-block: 0.7rem; font-weight: 700; }
+  .assist-log [data-log-entries] { max-block-size: 56vh; overflow: auto; scrollbar-gutter: stable; }
+  .assist-log details { border-block-start: 1px solid var(--fp-line); padding-inline: 0.25rem; }
+  .prediction-stats :is(td, th:not(:first-child)) { text-align: end; font-variant-numeric: tabular-nums; }
+  .prediction-stats tfoot { font-weight: 700; }
+  .prediction-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+  .prediction-actions button { min-block-size: 2.75rem; white-space: normal; }
+  .booking-hints summary { cursor: pointer; padding-block: 0.6rem; }
+  .assist-log time { font-weight: 400; font-variant-numeric: tabular-nums; }
+  .assist-log p { margin-block: 0.5rem; max-inline-size: 72ch; white-space: pre-wrap; }
+  .assist-log [data-log-text] { background: var(--fp-paper-strong); padding: 0.75rem; }
+  .assist-names label { display: flex; align-items: center; gap: 0.6rem; padding-block: 0.6rem; }
+  .assist-names input[type="checkbox"] { inline-size: 1.15rem; block-size: 1.15rem; flex: none; }
   .booking-rule-hint { grid-column: 1 / -1; padding: 0.8rem; background: var(--fp-cyan-soft); border-radius: 0.45rem; overflow-wrap: anywhere; }
   .booking-rule-hint--conflict { background: var(--fp-amber-soft); }
   .booking-rule-hint h3, .booking-rule-hint p { margin: 0 0 0.55rem; }
@@ -1316,6 +1337,8 @@ class FinanzplanerPanel extends HTMLElement {
     this._ruleTouched = new Set();
     this._ruleSubmitAttempted = false;
     this._acceptedSuggestions = new Set();
+    this._predictionTokens = new Map();
+    this._predictionStats = null;
     this._confirmedBookings = new Map();
     this._persons = [];
     this._allocationDrafts = new Map();
@@ -2415,9 +2438,153 @@ class FinanzplanerPanel extends HTMLElement {
     this._focusContent();
   }
 
+  _predictionCoverage() {
+    const open = this._bookings.filter((item) => item.status === "unresolved" && !item.duplicate_of && !item.transfer_id);
+    const count = open.filter((item) => item.smart_suggestion || item.assistSuggestion).length;
+    return open.length ? `Auf dieser Seite haben ${count} von ${open.length} offenen Buchungen einen Vorschlag.`
+      : "Auf dieser Seite gibt es keine offenen Buchungen.";
+  }
+
+  _refreshPredictionStats() {
+    const node = this.shadowRoot.querySelector("[data-prediction-coverage]");
+    if (node) node.textContent = this._predictionCoverage();
+  }
+
+  _predictionStatsTemplate() {
+    const stats = this._predictionStats;
+    if (!stats || this._reviewLoading || this._reviewLoadFailed) return "";
+    const total = stats.accepted + stats.corrected + stats.rejected;
+    const rate = total ? ` · ${Math.round(100 * stats.accepted / total)} % unverändert` : "";
+    const rows = Object.entries(stats.sources || {}).map(([source, counts]) =>
+      `<tr><th scope="row">${escapeHtml(predictionLabels[source] || source)}</th>
+        <td>${counts.accepted || 0}</td><td>${counts.corrected || 0}</td><td>${counts.rejected || 0}</td></tr>`).join("");
+    return `<details class="assist-log prediction-stats">
+      <summary>Vorschlagsstatistik${rate}</summary>
+      ${stats.open ? `<p>Kontenübergreifend haben ${stats.local} von ${stats.open} offenen Buchungen einen lokalen Vorschlag.</p>` : ""}
+      <p data-prediction-coverage>${this._predictionCoverage()}</p>
+      ${total ? `<div class="management-table-wrap" role="region" aria-label="Entscheidungen nach Quelle" tabindex="0">
+        <table class="management-table"><caption>Alle gespeicherten Entscheidungen im Haushalt</caption>
+          <thead><tr><th scope="col">Quelle</th><th scope="col">Unverändert</th><th scope="col">Korrigiert</th><th scope="col">Abgelehnt</th></tr></thead>
+          <tbody>${rows}</tbody><tfoot><tr><th scope="row">Gesamt</th><td>${stats.accepted}</td><td>${stats.corrected}</td><td>${stats.rejected}</td></tr></tfoot>
+        </table></div>` : "<p>Noch keine Entscheidungen zu Vorschlägen.</p>"}
+      <p>Es zählen gespeicherte Übernahmen und ausdrückliche Ablehnungen. Bei Kategorien zählt die Kategorie, bei Aufteilungen der gesamte Entwurf. Spätere Änderungen aktualisieren die Wertung. Eine bestätigte Umbuchung zählt einmal.</p>
+    </details>`;
+  }
+
+  async _decidePrediction(id, token, action) {
+    const booking = this._bookings.find((item) => String(item.id) === id);
+    if (!booking || !token || this._allocationSubmissions.has(id)) return;
+    const transfer = action === "transfer";
+    const peer = booking.smart_suggestion?.peer;
+    const ids = transfer ? [id, String(peer)] : [id];
+    if (transfer) {
+      if (ids.some((key) => this._acceptedSuggestions.has(key) || this._allocationSubmissions.has(key)
+          || (this._allocationDrafts.has(key) && !this._draftsEqual(this._allocationDrafts.get(key), this._allocationOriginalDrafts.get(key))))) {
+        this._message = "Bitte schließe die offenen Entwürfe für beide Buchungen zuerst ab.";
+        this._render();
+        return;
+      }
+      if (!await this._requestConfirmation(
+        `${this._transferDescription(booking)} Beide Buchungen werden gemeinsam übernommen. Sie zählen nicht als Einnahme oder Ausgabe. In der Planung kannst du die Verknüpfung lösen.`,
+        { title: "Umbuchung bestätigen?", confirmLabel: "Beide übernehmen" },
+      )) return;
+    }
+    if (!this._bookings.includes(booking) || ids.some((key) => this._allocationSubmissions.has(key))) return;
+    for (const key of ids) this._allocationSubmissions.add(key);
+    this._render();
+    let saved = false;
+    try {
+      const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(id)}/prediction`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, token, confirmed: transfer }),
+      });
+      if (!response.ok) throw new Error(apiErrorMessage(await readApiResponse(response), "Bitte lade die Buchungen neu."));
+      saved = true;
+      const cached = booking.assist_request && this._assistResults.get(this._assistKey(booking));
+      const remaining = cached?.options?.filter((item) => item.token !== token);
+      if (this._view === "review") await this._loadReviewData();
+      if (remaining && remaining.length < cached.options.length) {
+        this._assistResults.delete(this._assistKey(booking));
+        const current = this._bookings.find((item) => String(item.id) === id);
+        if (current?.assist_request?.revision === booking.assist_request.revision
+            && current?.assist_request?.agent === booking.assist_request.agent) {
+          this._assistResults.set(this._assistKey(current), {
+            ...cached, options: remaining, suggestion: remaining[0]?.hint, state: remaining.length ? "ready" : "rejected",
+          });
+          this._restoreAssist(current);
+        }
+      }
+      this._message = transfer ? "Umbuchung bestätigt." : "Vorschlag abgelehnt.";
+    } catch (error) {
+      this._message = saved ? "Entscheidung gespeichert. Bitte lade die Buchungen neu."
+        : error.message || "Entscheidung konnte nicht gespeichert werden.";
+    } finally {
+      for (const key of ids) this._allocationSubmissions.delete(key);
+      this._render();
+      this._allocationForm(id)?.querySelector("[data-accept-suggestion], [data-allocation-field]")?.focus({ preventScroll: true });
+    }
+  }
+
+  _transferDescription(booking) {
+    const account = booking.account_label || this._accounts.find((item) => item.id === booking.account_id)?.label || "Dieses Konto";
+    const from = booking.amount < 0 ? account : booking.transfer_account;
+    const to = booking.amount < 0 ? booking.transfer_account : account;
+    return `${formatEuro(Math.abs(booking.amount))} von ${from} an ${to} am ${formatDate(booking.booking_date)}. Betrag, Absender und Empfänger stimmen überein.`;
+  }
+
+  _assistLogEntries({ entries, saved }) {
+    const status = { error: "Fehler", invalid: "Ungültige Antwort", abstained: "Keine Empfehlung" };
+    const types = { rule: "Regelvergleich", booking: "Buchung", online: "Namenssuche" };
+    const warning = saved === false ? `<p role="alert">Das Protokoll konnte nicht dauerhaft gespeichert werden.</p>` : "";
+    if (!entries.length) return warning + `<p>Noch keine KI-Anfragen.</p>`;
+    return warning + entries.map((entry) => {
+      const time = new Date(entry.time).toLocaleString("de-AT");
+      const title = status[entry.status] || entry.choice;
+      const subject = entry.kind === "booking" && entry.subject ? entry.subject : types[entry.kind];
+      const searches = entry.searches?.length ? entry.searches.join(" · ")
+        : entry.searches ? "Keine Suche durchgeführt" : "Keine Angaben vom Agenten";
+      return `<details>
+        <summary><time>${escapeHtml(time)}</time> · ${escapeHtml(subject)} · ${escapeHtml(title)}</summary>
+        <p>Agent · ${escapeHtml(entry.agent)}</p>
+        ${entry.kind === "online" ? `<p><strong>Websuche laut Agent</strong> · ${escapeHtml(searches)}</p>` : ""}
+        <strong>Antwort${entry.truncated ? " (gekürzt)" : ""}</strong>
+        <p data-log-text>${escapeHtml(entry.answer || "Keine Antwort erhalten")}</p>
+        <strong>Gesendete Anfrage</strong>
+        <p data-log-text>${escapeHtml(entry.prompt)}</p>
+      </details>`;
+    }).join("");
+  }
+
+  async _loadAssistLog(log) {
+    const target = log.querySelector("[data-log-entries]");
+    const button = log.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    target.textContent = "KI-Anfragen werden geladen …";
+    try {
+      const response = await this._fetch("/api/finanzplaner/assist-log", { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const data = await readApiResponse(response);
+      if (log.open && log.isConnected) target.innerHTML = this._assistLogEntries(data);
+    } catch {
+      target.textContent = "Das Protokoll konnte nicht geladen werden. Versuche es mit „Aktualisieren“ erneut.";
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  _assistLogTemplate() {
+    return `<details class="assist-log" data-assist-log>
+      <summary>KI-Abfrageprotokoll</summary>
+      <p>Die letzten 200 Anfragen und Antworten sind für alle mit Zugriff auf den Finanzplaner sichtbar. Sie können freigegebene Namen enthalten.</p>
+      <button type="button" class="section-action" data-log-refresh>Aktualisieren</button>
+      <div data-log-entries aria-live="polite"></div>
+    </details>`;
+  }
+
   _assistKey(booking) {
     const { mode, agent, revision } = booking.assist_request;
-    return JSON.stringify([booking.id, mode, agent, revision]);
+    return JSON.stringify([booking.id, mode, agent, revision, booking.assist_request.web_field || null]);
   }
 
   _canAskBookingAssist(booking) {
@@ -2433,6 +2600,8 @@ class FinanzplanerPanel extends HTMLElement {
     if (!result) return;
     booking.assistState = result.state;
     booking.assistSuggestion = result.suggestion;
+    booking.assistOptions = result.options;
+    booking.assistOrigin = result.origin;
     booking.assistTopic = result.topic;
   }
 
@@ -2446,22 +2615,27 @@ class FinanzplanerPanel extends HTMLElement {
     if (restoreFocus) form.querySelector("[data-assist-choice], [data-booking-assist]")?.focus({ preventScroll: true });
   }
 
-  async _askBookingAssist(booking, automatic = false) {
+  async _askBookingAssist(booking, automatic = false, nameFields = []) {
     if (!this._canAskBookingAssist(booking) || booking.assistState === "busy") return;
-    const { mode, agent, summary, needs_topic } = booking.assist_request;
+    const { mode, agent, summary, needs_topic, names } = booking.assist_request;
     const topic = booking.assistTopic;
-    if (needs_topic && !topic) return;
-    if (automatic && (mode !== "automatic" || needs_topic || booking.smart_suggestion)) return;
+    const online = nameFields.length > 0;
+    const automaticWeb = automatic && booking.assist_request.web && booking.assist_request.web_field;
+    if (needs_topic && !topic && !online && !automaticWeb) return;
+    if (automatic && (online || mode !== "automatic" || (needs_topic && !automaticWeb) || booking.smart_suggestion)) return;
+    const selected = nameFields.map((key) => `${partyLabels[key]} · ${names[key]}`);
+    const warning = online ? `\n\n${selected.join("\n")}\n\nAuch Privatnamen können an Suchdienste gehen. Anfrage und Antwort sind im lokalen KI-Abfrageprotokoll für alle mit Finanzplaner-Zugriff sichtbar.` : "";
     if (!automatic && !(await this._requestConfirmation(
-      `An ${agent} gehen die folgenden Angaben. Externe Dienste können sie verarbeiten.\n\n${summary}${topic ? `\nStichwort: ${topic}` : ""}`,
-      { title: "KI-Vorschlag anfordern?", confirmLabel: "An Assist senden" },
+      `An ${agent} gehen die folgenden Angaben. Externe Dienste können sie verarbeiten.${warning}\n\n${summary}${topic ? `\nStichwort: ${topic}` : ""}`,
+      { title: online ? "Namen für die Websuche freigeben?" : "KI-Vorschlag anfordern?", confirmLabel: "An Assist senden" },
     ))) return;
     if (!this._canAskBookingAssist(booking) || booking.assistState === "busy") return;
-    return this._sendBookingAssist(booking, !automatic, topic);
+    return this._sendBookingAssist(booking, !automatic, topic, null, online ? nameFields : undefined);
   }
 
-  async _sendBookingAssist(booking, confirmed, topic, run = null) {
-    const { mode, agent, revision } = booking.assist_request;
+  async _sendBookingAssist(booking, confirmed, topic, run = null, nameFields) {
+    const { mode, agent, revision, web, web_field } = booking.assist_request;
+    const automaticWeb = Boolean(web && web_field && (run?.all || !confirmed));
     const key = this._assistKey(booking);
     const visible = () => this._bookings.find((item) => item.id === booking.id
       && item.assist_request && this._assistKey(item) === key);
@@ -2476,12 +2650,14 @@ class FinanzplanerPanel extends HTMLElement {
     try {
       const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(booking.id)}/assist`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, agent, revision, confirmed, topic }),
+        body: JSON.stringify({ mode, agent, revision, confirmed, topic: automaticWeb ? undefined : topic,
+          name_fields: nameFields, web, automatic_web: automaticWeb || undefined }),
       });
       if (!response.ok) throw new Error();
-      const { suggestion } = await readApiResponse(response);
+      const { suggestion, options, reused, online } = await readApiResponse(response);
       if (suggestion !== null && suggestion?.source !== "assist") throw new Error();
-      result = { state: suggestion ? "ready" : "abstained", suggestion, topic };
+      const origin = reused ? "Gespeicherte Websuche" : online ? "Websuche laut Agent" : "Assist";
+      result = { state: suggestion ? "ready" : "abstained", suggestion, topic, options, origin };
     } catch {
       result = { state: "error", topic };
     }
@@ -2492,6 +2668,9 @@ class FinanzplanerPanel extends HTMLElement {
     if (target) {
       target.assistState = result.state;
       target.assistSuggestion = result.suggestion;
+      target.assistOptions = result.options;
+      target.assistOrigin = result.origin;
+      this._refreshPredictionStats();
       this._refreshAssistHint(target);
       if (topic) this._refreshAssistProgress();
     }
@@ -2503,7 +2682,8 @@ class FinanzplanerPanel extends HTMLElement {
         || this._assistRun?.running || this._assistPreparing) return;
     this._assistQueue = this._bookings;
     const queue = this._bookings.filter((booking) => booking.assist_request?.mode === "automatic"
-      && !booking.assist_request.needs_topic && !booking.smart_suggestion && !booking.assistState
+      && (!booking.assist_request.needs_topic || booking.assist_request.web_field)
+      && !booking.smart_suggestion && !booking.assistState
       && this._canAskBookingAssist(booking));
     if (queue.length) {
       await this._runAssistQueue(queue, false, this._bookings.length - queue.length);
@@ -2522,8 +2702,9 @@ class FinanzplanerPanel extends HTMLElement {
       if (!response.ok) throw new Error();
       const { queue, skipped, total, assist } = await readApiResponse(response);
       if (this._view !== "review" || this.isConnected === false) return;
-      if (!assist || assist.agent !== this._bookingAssist?.agent || assist.mode !== this._bookingAssist.mode) throw new Error();
-      const pending = queue.map(({ id, revision }) => ({ id, assist_request: { ...assist, revision } }))
+      if (!assist || assist.agent !== this._bookingAssist?.agent || assist.mode !== this._bookingAssist.mode
+          || assist.web !== this._bookingAssist.web) throw new Error();
+      const pending = queue.map(({ id, revision, web_field }) => ({ id, assist_request: { ...assist, revision, web_field } }))
         .filter((item) => !this._assistResults.has(this._assistKey(item)));
       const previous = queue.length - pending.length;
       const reasons = Object.entries(skipped).map(([code, count]) => `${count} × ${assistReasons[code]}`);
@@ -2533,8 +2714,10 @@ class FinanzplanerPanel extends HTMLElement {
         this._assistMessage = `Keine weiteren KI-Anfragen möglich.${details}`;
         return;
       }
+      const searches = pending.filter((item) => item.assist_request.web_field).length;
+      const disclosure = searches ? ` Bei bis zu ${searches} Buchungen darf der Agent auch Namen einschließlich Privatnamen oder Kartenhändler online suchen.` : "";
       const accepted = await this._requestConfirmation(
-        `${pending.length} von ${total} offenen Buchungen über alle Seiten und Filter hinweg prüfen? Auch Buchungen mit lokalem Vorschlag werden einbezogen.\n\nAn ${assist.agent} gehen nur ausgewählte Begriffe, Richtung, Kategorieoptionen und gegebenenfalls anonymisierte Aufteilungsmuster. Externe Dienste können Kosten verursachen. Es wird nichts zugeordnet.${details}`,
+        `${pending.length} von ${total} offenen Buchungen über alle Seiten und Filter hinweg prüfen? Auch Buchungen mit lokalem Vorschlag werden einbezogen.\n\nAn ${assist.agent} gehen ausgewählte Begriffe, Richtung, Kategorieoptionen und gegebenenfalls anonymisierte Aufteilungsmuster.${disclosure} Externe Dienste können Kosten verursachen. Es wird nichts zugeordnet.${details}`,
         { title: "Alle offenen Buchungen mit KI prüfen?", confirmLabel: "Prüfung starten" },
       );
       if (accepted && this._view === "review" && this.isConnected !== false) {
@@ -2584,7 +2767,8 @@ class FinanzplanerPanel extends HTMLElement {
 
   _assistIdleMessage() {
     if (this._bookingAssist?.mode !== "automatic") return "KI-Prüfung auf Anfrage.";
-    const topics = this._bookings.filter((item) => item.assist_request?.needs_topic && !item.assistState).length;
+    const topics = this._bookings.filter((item) => item.assist_request?.needs_topic && !item.assist_request.web_field
+      && !item.smart_suggestion && !item.assistState).length;
     if (topics) return `Auf dieser Seite fehlt bei ${topics === 1 ? "einer Buchung" : `${topics} Buchungen`} ein Stichwort.`;
     return "Auf dieser Seite stehen keine automatischen Anfragen aus.";
   }
@@ -2603,6 +2787,7 @@ class FinanzplanerPanel extends HTMLElement {
       <p role="status">${escapeHtml(feedback)}</p>
       ${run?.total > 0 && !preparing && !this._assistMessage ? `<progress aria-label="Geprüfte Buchungen" value="${run.done}" max="${run.total}"></progress>` : ""}</div>
       ${run?.running ? `<button type="button" class="section-action" data-assist-stop${run.stop ? " disabled" : ""}>Prüfung stoppen</button>` : ""}
+      ${this._bookingAssist?.web ? "<p>Automatische Websuche für Gegenparteien und Kartenhändler ist aktiv. Auch Privatnamen können übertragen werden.</p>" : ""}
       <button type="button" class="section-action" data-assist-all${preparing || run?.running ? " disabled" : ""}>Alle offenen Buchungen mit KI prüfen</button>`;
   }
 
@@ -2614,14 +2799,17 @@ class FinanzplanerPanel extends HTMLElement {
     if (hadFocus) node.querySelector("button:enabled")?.focus({ preventScroll: true });
   }
 
-  _acceptSuggestion(bookingId, useAssist = false) {
+  _acceptSuggestion(bookingId, useAssist = false, token = null) {
     const booking = this._bookings.find((entry) => String(entry.id) === String(bookingId));
     if (!booking || this._allocationSubmissions.has(String(bookingId))) return;
-    const suggestion = useAssist ? booking.assistSuggestion : booking.smart_suggestion || booking.assistSuggestion;
+    const options = useAssist ? booking.assistOptions : booking.prediction_options;
+    const selected = token ? options?.find((option) => option.token === token) : options?.[0];
+    const suggestion = selected?.hint || (useAssist ? booking.assistSuggestion : booking.smart_suggestion || booking.assistSuggestion);
     const accepted = acceptSuggestionDraft({ ...booking, smart_suggestion: suggestion }, this._allocationDrafts.get(String(bookingId)));
     if (!accepted.allocations.length) return;
     this._allocationDrafts.set(String(accepted.bookingId), accepted.allocations);
     this._acceptedSuggestions.add(String(accepted.bookingId));
+    this._predictionTokens.set(String(accepted.bookingId), selected?.token);
     this._allocationErrors.delete(String(accepted.bookingId));
     this._render();
     const form = this._allocationForm(bookingId);
@@ -2669,6 +2857,7 @@ class FinanzplanerPanel extends HTMLElement {
     }
     this._bookings = bookingResult.bookings || [];
     this._bookingAssist = bookingResult.assist || null;
+    this._predictionStats = bookingResult.prediction_stats || null;
     this._assistTopics = bookingResult.assist_topics || [];
     for (const booking of this._bookings) this._restoreAssist(booking);
     if (!this._assistRun?.all) this._assistRun = null;
@@ -2706,6 +2895,7 @@ class FinanzplanerPanel extends HTMLElement {
         this._allocationDrafts.delete(bookingId);
         this._allocationOriginalDrafts.delete(bookingId);
         this._allocationErrors.delete(bookingId);
+        this._predictionTokens.delete(bookingId);
         this._acceptedSuggestions.delete(bookingId);
       }
     }
@@ -4240,6 +4430,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._planningDirty = null;
     this._resetRuleEditor();
     this._acceptedSuggestions.clear();
+    this._predictionTokens.clear();
     this._planItemDrafts.clear();
     this._petDrafts.clear();
     this._feedProfileDrafts.clear();
@@ -4490,7 +4681,7 @@ class FinanzplanerPanel extends HTMLElement {
       const response = await this._fetch(`${BOOKINGS_URL}/${encodeURIComponent(form.dataset.bookingId)}/allocations`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allocations }),
+        body: JSON.stringify({ allocations, prediction_token: this._predictionTokens.get(bookingId) }),
       });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(allocationErrorMessage(response, result));
@@ -4512,6 +4703,7 @@ class FinanzplanerPanel extends HTMLElement {
     this._allocationErrors.delete(bookingId);
     this._allocationDrafts.delete(bookingId);
     this._allocationOriginalDrafts.delete(bookingId);
+    this._predictionTokens.delete(bookingId);
     this._acceptedSuggestions.delete(bookingId);
     const editingResolved = this._resolvedEditingBookings.has(bookingId);
     this._resolvedEditingBookings.delete(bookingId);
@@ -4909,6 +5101,12 @@ class FinanzplanerPanel extends HTMLElement {
     this.shadowRoot.querySelector("[data-rule-import]")?.addEventListener("click", () => this.shadowRoot.querySelector("[data-rule-import-file]")?.click());
     this.shadowRoot.querySelector("[data-rule-import-file]")?.addEventListener("change", (event) => this._importRules(event));
     this.shadowRoot.querySelectorAll("[data-rule-from-booking]").forEach((button) => button.addEventListener("click", () => this._openRuleFromBooking(button.dataset.ruleFromBooking)));
+    const log = this.shadowRoot.querySelector("[data-assist-log]");
+    log?.addEventListener("toggle", () => {
+      if (log.open) void this._loadAssistLog(log);
+      else log.querySelector("[data-log-entries]").replaceChildren();
+    });
+    log?.querySelector("[data-log-refresh]").addEventListener("click", () => this._loadAssistLog(log));
     this.shadowRoot.querySelector("[data-assist-progress]")?.addEventListener("click", (event) => {
       if (event.target.closest("[data-assist-all]")) void this._reviewAllWithAssist();
       if (event.target.closest("[data-assist-stop]") && this._assistRun) {
@@ -4917,6 +5115,10 @@ class FinanzplanerPanel extends HTMLElement {
       }
     });
     this.shadowRoot.querySelectorAll("[data-assignment-form]").forEach((form) => form.addEventListener("change", (event) => {
+      if (event.target.matches("[data-assist-name]")) {
+        form.querySelector("[data-online-assist]").disabled = !form.querySelector("[data-assist-name]:checked");
+        return;
+      }
       if (!event.target.matches("[data-assist-topic]")) return;
       const booking = this._bookings.find((row) => String(row.id) === form.dataset.bookingId);
       if (booking) booking.assistTopic = event.target.value;
@@ -4924,10 +5126,14 @@ class FinanzplanerPanel extends HTMLElement {
     }));
     this.shadowRoot.querySelectorAll("[data-assignment-form]").forEach((form) => form.addEventListener("click", (event) => {
       const accept = event.target.closest("[data-accept-suggestion]");
-      if (accept) this._acceptSuggestion(form.dataset.bookingId, accept.hasAttribute("data-assist-choice"));
-      if (event.target.closest("[data-booking-assist]")) {
+      if (accept) this._acceptSuggestion(form.dataset.bookingId, accept.hasAttribute("data-assist-choice"), accept.dataset.token);
+      const decision = event.target.closest("[data-prediction-action]");
+      if (decision) void this._decidePrediction(form.dataset.bookingId, decision.dataset.token, decision.dataset.predictionAction);
+      const online = event.target.closest("[data-online-assist]");
+      if (online || event.target.closest("[data-booking-assist]")) {
         const booking = this._bookings.find((row) => String(row.id) === form.dataset.bookingId);
-        if (booking) void this._askBookingAssist(booking);
+        const names = online ? Array.from(form.querySelectorAll("[data-assist-name]:checked"), (el) => el.value) : [];
+        if (booking && (!online || names.length)) void this._askBookingAssist(booking, false, names);
       }
     }));
     this.shadowRoot.querySelectorAll("[data-unresolve-booking]").forEach((button) => button.addEventListener("click", () => this._unresolveBooking(button.dataset.unresolveBooking)));
@@ -6045,6 +6251,7 @@ class FinanzplanerPanel extends HTMLElement {
       </div>
       <details class="smart-method"><summary>Wie entstehen die Vorschläge?</summary>
         <p>Der Finanzplaner vergleicht Gegenpartei oder Verwendungszweck auf demselben Konto und in derselben Zahlungsrichtung. Die Trefferquote zeigt, wie oft die bisherige Aufteilung übereinstimmt. Sie ist keine Vorhersage.</p>
+        <p>Für das lokale Training stehen zusätzlich ${this._smartRules.rule_training_count || 0} Buchungen aus aktiven Regeln bereit. Pro Regel zählen höchstens drei. Die Trefferquote beruht ausschließlich auf manuellen Zuordnungen ohne Regeltreffer.</p>
         <p>${this._smartRules.model_used ? "Ein kleines lokales neuronales Netz hilft, ähnlich gut belegte Vorschläge zu sortieren." : "Die Reihenfolge beruht auf den bisherigen Treffern. Für das lokale neuronale Netz fehlen noch unterschiedliche Beispiele."} Bestehende Regeln haben Vorrang. Neue Regeln starten mit Priorität 0.</p>
         <p>${agent ? "Assist kann die Varianten auf Anfrage vergleichen. Du entscheidest, welche Regel du speicherst." : "Optional kannst du in den Einstellungen der Integration einen Assist-Agenten auswählen."}</p>
       </details>
@@ -6067,28 +6274,33 @@ class FinanzplanerPanel extends HTMLElement {
   }
 
   _bookingRuleHintTemplate(booking, index) {
-    const local = this._localHintTemplate(booking, index);
+    const first = booking.prediction_options?.[0];
+    const local = this._localHintTemplate(booking, index, first?.token);
+    if (booking.smart_suggestion?.source === "transfer") return local;
     if (booking.status !== "unresolved" || conflictRuleIds(booking).length) return local;
     const id = String(booking.id);
     const request = booking.assist_request;
     const reason = assistReasons[booking.assist_reason];
     const available = ["manual", "automatic"].includes(request?.mode);
-    if (!available && !reason) return local;
+    if (!available && !reason && !booking.prediction_options?.length) return local;
     const primary = (booking.smart_suggestion || !available) ? local : "";
     const busy = booking.assistState === "busy";
     const needsTopic = request?.needs_topic;
     const topic = booking.assistTopic;
     const blocked = busy || !available || (needsTopic && !topic) || this._allocationSubmissions.has(id);
+    const names = Object.keys(partyLabels).filter((key) => request?.names?.[key]);
     const feedback = {
       busy: "Assist prüft die Buchung …",
       abstained: "Assist konnte keine eindeutige Zuordnung empfehlen. Bitte manuell prüfen.",
+      rejected: "Vorschlag abgelehnt. Du kannst die Buchung manuell zuordnen.",
       error: "Assist-Anfrage fehlgeschlagen. Prüfe die Buchung manuell oder versuche es erneut.",
     }[booking.assistState] || reason || (needsTopic
-      ? "Kein eindeutiger Begriff erkannt. Wähle ein neutrales Stichwort für die KI."
+      ? names.length ? "Wähle ein Stichwort oder prüfe einen Namen online."
+        : "Kein eindeutiger Begriff erkannt. Wähle ein neutrales Stichwort für die KI."
       : booking.smart_suggestion ? "Du kannst eine zweite Einschätzung anfordern."
         : request.mode === "automatic" ? "Automatische Prüfung aktiviert." : "Du kannst Assist um einen Vorschlag bitten.");
     const advice = booking.assistSuggestion
-      ? this._localHintTemplate({ ...booking, smart_suggestion: booking.assistSuggestion }, `ai-${index}`)
+      ? this._localHintTemplate({ ...booking, smart_suggestion: booking.assistSuggestion }, `ai-${index}`, booking.assistOptions?.[0]?.token)
       : `<section class="booking-rule-hint" aria-label="KI-Prüfung">
           <p role="status">${escapeHtml(feedback)}</p>
           ${needsTopic ? `<label class="allocation-field">Stichwort für Assist
@@ -6100,10 +6312,28 @@ class FinanzplanerPanel extends HTMLElement {
           </details>` : ""}
           <button class="table-edit-button" type="button" data-booking-assist${blocked ? " disabled" : ""}>${busy ? "Anfrage läuft …" : "KI-Vorschlag anfordern"}</button>
         </section>`;
-    return `<div class="booking-hints" data-assist-hint="${index}">${primary}${advice}</div>`;
+    const online = available && names.length && !busy && !this._allocationSubmissions.has(id)
+      ? `<details class="booking-rule-hint assist-names">
+          <summary>Namen online prüfen</summary>
+          <p>Wähle die Namen für diese Anfrage. Die Suche erfordert einen Agenten mit Webzugriff.</p>
+          ${names.map((key) => `<label><input type="checkbox" data-assist-name value="${key}">
+            ${partyLabels[key]} · ${escapeHtml(request.names[key])}</label>`).join("")}
+          <button type="button" class="table-edit-button" data-online-assist disabled>Zur Freigabe der Websuche</button>
+        </details>` : "";
+    const seen = new Set([booking.smart_suggestion?.category_id, booking.assistSuggestion?.category_id].filter(Boolean));
+    const remaining = 3 - Number(Boolean(first)) - Number(Boolean(booking.assistSuggestion));
+    const other = [...(booking.assistOptions || []).slice(1), ...(booking.prediction_options || []).slice(1)]
+      .filter(({ hint }) => {
+        if (!hint.category_id || seen.has(hint.category_id)) return false;
+        seen.add(hint.category_id);
+        return true;
+      }).slice(0, remaining);
+    const alternatives = other.length ? `<details><summary>${other.length === 1 ? "Eine weitere Kategorie" : "Zwei weitere Kategorien"}</summary>
+      ${other.map(({ hint, token }, i) => this._localHintTemplate({ ...booking, smart_suggestion: hint }, `alt-${index}-${i}`, token)).join("")}</details>` : "";
+    return `<div class="booking-hints" data-assist-hint="${index}">${primary}${advice}${alternatives}${online}</div>`;
   }
 
-  _localHintTemplate(booking, index) {
+  _localHintTemplate(booking, index, token = null) {
     if (booking.status === "resolved") return "";
     const conflictIds = conflictRuleIds(booking);
     const status = ruleStatusLabel(conflictIds.length ? "conflict" : booking.status);
@@ -6117,13 +6347,24 @@ class FinanzplanerPanel extends HTMLElement {
       const keyword = learned && suggestion.source === "keyword";
       const similar = learned && suggestion.source === "similarity";
       const assisted = learned && suggestion.source === "assist";
-      const categoryOnly = (keyword || similar || assisted) && Boolean(suggestion.category_id);
+      const categoryOnly = Boolean(suggestion.category_id);
+      const id = String(booking.id);
+      const submitting = this._allocationSubmissions.has(id);
+      const reject = token ? `<button type="button" class="table-edit-button" data-token="${escapeHtml(token)}" data-prediction-action="reject"${submitting || this._predictionTokens.get(id) === token ? " disabled" : ""}>Ablehnen</button>` : "";
+      if (suggestion.source === "transfer") {
+        return `<section class="booking-rule-hint" aria-labelledby="${heading}"><h3 id="${heading}">Mögliche Umbuchung</h3>
+          <p>${escapeHtml(this._transferDescription(booking))}</p><div class="prediction-actions">
+            <button type="button" class="table-edit-button" data-token="${escapeHtml(token)}" data-prediction-action="transfer"${submitting ? " disabled" : ""}>Umbuchung prüfen</button>
+            ${reject}</div></section>`;
+      }
       let title = learned ? "Intelligenter Vorschlag" : status;
       let reason = suggestion.reason || "Passende Regel gefunden.";
       if (assisted) {
-        title = "KI-Vorschlag";
-        reason = categoryOnly ? "Assist empfiehlt diese Kategorie. Prüfe, ob sie zur Buchung passt."
-          : "Assist empfiehlt eine frühere Aufteilung. Prüfe die Ziele und Beträge.";
+        title = booking.assistOrigin && booking.assistOrigin !== "Assist" ? `KI-Vorschlag · ${booking.assistOrigin}` : "KI-Vorschlag";
+        reason = suggestion.reason || (categoryOnly ? "Assist empfiehlt diese Kategorie. Prüfe, ob sie zur Buchung passt."
+          : "Assist empfiehlt eine frühere Aufteilung. Prüfe die Ziele und Beträge.");
+      } else if (["merchant", "recurring", "refund"].includes(suggestion.source)) {
+        title = predictionLabels[suggestion.source];
       } else if (keyword) {
         title = "Kategorievorschlag";
         const location = suggestion.field === "purpose" ? "im Verwendungszweck" : "im Namen der Gegenpartei";
@@ -6138,19 +6379,20 @@ class FinanzplanerPanel extends HTMLElement {
         }
       }
       const label = suggestion.label || suggestion.rule_label || suggestion.rule_id;
-      const id = String(booking.id);
       const category = categoryOnly && this._catalogs.categories?.find((entry) => entry.id === suggestion.category_id && entry.active !== false);
       const rows = this._allocationDrafts.get(id) || [];
+      const parent = category?.parent_id && this._catalogs.categories.find((entry) => entry.id === category.parent_id);
+      const categoryLabel = parent ? `${parent.label} › ${category.label}` : category?.label;
       const unavailable = categoryOnly ? !category : !suggestion.allocations?.length;
       const disabled = this._allocationSubmissions.has(id) || unavailable
         || (categoryOnly && !rows.some((row) => !row.category_id && !row.category));
       return `<section class="booking-rule-hint" aria-labelledby="${heading}">
         <h3 id="${heading}">${escapeHtml(title)}${label ? ` · ${escapeHtml(label)}` : ""}</h3>
-        ${categoryOnly ? `<p><strong>${escapeHtml(category?.label || "Kategorie nicht verfügbar")}</strong></p>`
+        ${categoryOnly ? `<p><strong>${escapeHtml(categoryLabel || "Kategorie nicht verfügbar")}</strong></p>`
           : `<ul>${(suggestion.allocations || []).map((row) => `<li>${escapeHtml(this._ruleAllocationLabel(row))}</li>`).join("")}</ul>`}
         <p>${escapeHtml(reason)}</p>
         <p>${categoryOnly ? "Nur leere Kategoriefelder werden ausgefüllt." : "Die Übernahme füllt nur den Entwurf."} Erst „Aufteilung speichern“ bestätigt die Buchung.</p>
-        <button class="table-edit-button" type="button" data-accept-suggestion="${escapeHtml(id)}"${assisted ? ' data-assist-choice' : ""}${unavailable ? ' data-unavailable="true"' : ""}${categoryOnly ? ' data-category-only="true"' : ""}${disabled ? " disabled" : ""}>${categoryOnly ? "Kategorie übernehmen" : "Vorschlag übernehmen"}</button>
+        <div class="prediction-actions"><button class="table-edit-button" type="button" data-accept-suggestion="${escapeHtml(id)}"${token ? ` data-token="${escapeHtml(token)}"` : ""}${assisted ? ' data-assist-choice' : ""}${unavailable ? ' data-unavailable="true"' : ""}${categoryOnly ? ' data-category-only="true"' : ""}${disabled ? " disabled" : ""}>${categoryOnly ? "Kategorie übernehmen" : "Vorschlag übernehmen"}</button>${reject}</div>
       </section>`;
     }
     if (conflictIds.length || booking.status === "conflict") {
@@ -6333,7 +6575,7 @@ class FinanzplanerPanel extends HTMLElement {
     const bookingList = this._reviewLoading ? `<p class="empty-state" role="status">Buchungen werden geladen …</p>`
       : this._reviewLoadFailed ? `<div class="empty-state"><p>Die Prüfliste konnte nicht geladen werden.</p><button class="table-edit-button" type="button" data-action="review">Erneut laden</button></div>`
         : this._bookings.length ? `${this._bookingSelectionToolbar("review", this._bookings, "review-bookings")}<div id="review-bookings" class="booking-account-groups" aria-label="Offene Buchungen">${bookingGroupsMarkup}</div>` : `<div class="empty-state">Keine offenen Buchungen in der Prüfliste. Weitere Buchungen kannst du aus einer Bankdatei importieren.</div>`;
-    const content = `<main class="main" id="content" tabindex="-1"><div class="review-view"><div class="review-view-header"><div><h2>Buchungshistorie</h2><p>Historische und ungeklärte Buchungen filtern, prüfen und nachvollziehbar zuordnen.</p></div><div class="accounts-actions"><button class="table-new-button" type="button" data-action="apply-rules"${this._ruleApplying ? " disabled" : ""}>${this._ruleApplying ? "Regeln werden angewendet …" : "Regeln erneut anwenden"}</button><button class="table-edit-button" type="button" data-action="resolved">Übernommene Buchungen ${icon("arrowRight", 18)}</button><button class="table-edit-button" type="button" data-action="rules">Regeln verwalten</button><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button></div></div>${filterStrip}${bookingCount}${this._bookingAssist && !this._reviewLoading && !this._reviewLoadFailed ? `<section class="assist-progress" data-assist-progress aria-label="KI-Prüfung">${this._assistProgressTemplate()}</section>` : ""}${this._rulesLoadFailed ? `<p role="status">Regeln konnten nicht geladen werden. Die manuelle Aufteilung ist weiterhin möglich. Über „Regeln verwalten“ kannst du erneut laden.</p>` : ""}${this._confirmedBookingsTemplate()}<form class="import-strip"><div><h3>Bank- oder Exceldatei importieren</h3><p>MT940 oder CAMT.053 einzeln oder als ZIP mit mehreren Buchungsdateien · .xlsx für Planposten, jeweils lokal geprüft.</p></div><div class="file-picker"><label class="file-input-control">${icon("file", 17)}<span>Datei auswählen</span><input class="visually-hidden" data-import type="file" aria-label="Bank- oder Exceldatei auswählen" accept=".xlsx,.zip,.sta,.mt940,.txt,.xml,.camt,.camt053,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip,application/xml,text/plain"></label></div></form>${this._excelPreview ? this._excelPreviewTemplate() : ""}${bookingList}${this._bookingPaginationTemplate("review")}${importHistory}</div></main>`;
+    const content = `<main class="main" id="content" tabindex="-1"><div class="review-view"><div class="review-view-header"><div><h2>Buchungshistorie</h2><p>Historische und ungeklärte Buchungen filtern, prüfen und nachvollziehbar zuordnen.</p></div><div class="accounts-actions"><button class="table-new-button" type="button" data-action="apply-rules"${this._ruleApplying ? " disabled" : ""}>${this._ruleApplying ? "Regeln werden angewendet …" : "Regeln erneut anwenden"}</button><button class="table-edit-button" type="button" data-action="resolved">Übernommene Buchungen ${icon("arrowRight", 18)}</button><button class="table-edit-button" type="button" data-action="rules">Regeln verwalten</button><button class="back-button" type="button" data-action="back">${icon("chevronLeft", 18)} Zur Übersicht</button></div></div>${filterStrip}${bookingCount}${this._predictionStatsTemplate()}${this._assistLogTemplate()}${this._bookingAssist && !this._reviewLoading && !this._reviewLoadFailed ? `<section class="assist-progress" data-assist-progress aria-label="KI-Prüfung">${this._assistProgressTemplate()}</section>` : ""}${this._rulesLoadFailed ? `<p role="status">Regeln konnten nicht geladen werden. Die manuelle Aufteilung ist weiterhin möglich. Über „Regeln verwalten“ kannst du erneut laden.</p>` : ""}${this._confirmedBookingsTemplate()}<form class="import-strip"><div><h3>Bank- oder Exceldatei importieren</h3><p>MT940 oder CAMT.053 einzeln oder als ZIP mit mehreren Buchungsdateien · .xlsx für Planposten, jeweils lokal geprüft.</p></div><div class="file-picker"><label class="file-input-control">${icon("file", 17)}<span>Datei auswählen</span><input class="visually-hidden" data-import type="file" aria-label="Bank- oder Exceldatei auswählen" accept=".xlsx,.zip,.sta,.mt940,.txt,.xml,.camt,.camt053,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip,application/xml,text/plain"></label></div></form>${this._excelPreview ? this._excelPreviewTemplate() : ""}${bookingList}${this._bookingPaginationTemplate("review")}${importHistory}</div></main>`;
     return this._shellTemplate(content);
   }
 }

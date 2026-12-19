@@ -101,7 +101,7 @@ class RuleStorageTests(unittest.TestCase):
         }
         original = deepcopy(old)
         migrated = storage.migrate_store_data(old, "Test")
-        self.assertEqual(migrated["version"], 5)
+        self.assertEqual(migrated["version"], 6)
         rule = migrated["rules"][0]
         self.assertEqual(rule["conditions"], {"operator": "and", "items": [
             {"account_id": "a"}, {"counterparty": "Markt"}, {"amount_min": 0},
@@ -303,6 +303,19 @@ class RuleViewTests(unittest.TestCase):
                 self.revision += 1
 
         self.coordinator = coordinator_type()
+        from custom_components.finanzplaner.assist_log import AssistLog
+
+        class HistoryStore:
+            data = None
+
+            async def async_load(self):
+                return deepcopy(self.data)
+
+            async def async_save(self, data):
+                self.data = deepcopy(data)
+
+        self.history_store = HistoryStore()
+        self.coordinator.assist_log = AssistLog(self.history_store)
         self.coordinator.store = FakeStore()
         self.coordinator.data = self.coordinator.store.data
         self.coordinator.refresh_count = 0
@@ -511,6 +524,241 @@ class RuleViewTests(unittest.TestCase):
         page = await self.http.BookingHistoryView().get(request)
         return page["bookings"][0].get("assist_request")
 
+    def test_online_assist_requires_current_confirmed_names_and_records_actual_exchange(self):
+        async def run():
+            from custom_components.finanzplaner.assist_log import AssistLog
+            view, options, calls, replies = self._assist_fixture("automatic")
+            row = self.coordinator.store.data["bookings"][0]
+            row.update(counterparty="Erika Beispiel", sender="Max Muster", purpose="SEPA 1234")
+            preview = await self._assist_preview()
+            self.assertTrue(preview["needs_topic"])
+            self.assertEqual(preview["names"], {"sender": "Max Muster", "recipient": "Erika Beispiel"})
+            args = {**preview, "name_fields": ["recipient"], "confirmed": True, "names": {"recipient": "Injected"}}
+            for change in ({"confirmed": False}, {"confirmed": 1}, {"name_fields": ["purpose"]},
+                           {"name_fields": [{}]}, {"name_fields": ["sender", "sender"]}, {"topic": "Injected"}):
+                with self.assertRaises(self.bad_request):
+                    await view.post(self._request({**args, **change}), "open")
+            self.assertFalse(calls)
+            response = '{"code":"K1","suchen":["Erika Beispiel"]}'
+            replies.extend([response, '{"code":"X","suchen":[]}', '{"code":"K1","suchen":[]}',
+                            '{"code":"K1","suchen":["Unapproved"]}', "K1"])
+            self.assertIsNotNone((await view.post(self._request(args), "open"))["suggestion"])
+            self.assertIsNone((await view.post(self._request(args), "open"))["suggestion"])
+            for _ in range(3):
+                with self.assertRaises(self.bad_request):
+                    await view.post(self._request(args), "open")
+            self.assertIn("Erika Beispiel", calls[0]["text"])
+            for secret in ("Max Muster", "Injected", "SEPA", "1234"):
+                self.assertNotIn(secret, calls[0]["text"])
+            self.coordinator.assist_log = AssistLog(self.history_store)
+            log = self.http.AssistLogView()
+            with self.assertRaises(self.unauthorized):
+                await log.get(self._request(authenticated=False))
+            entries = (await log.get(self._request()))["entries"]
+            self.assertEqual([e["status"] for e in entries], ["invalid"] * 3 + ["abstained", "suggestion"])
+            self.assertEqual(entries[-1]["prompt"], calls[0]["text"])
+            self.assertEqual(entries[-1]["searches"], ["Erika Beispiel"])
+            self.assertEqual(entries[-1]["answer"], response)
+            self.assertEqual(entries[-1]["choice"], "K1 Tierfutter")
+            self.assertEqual(entries[-1]["subject"], "Ausgabe")
+            row["counterparty"] = "Andere Person"
+            await self.coordinator.store.async_save()
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request(args), "open")
+            self.assertEqual(len(calls), 5)
+        asyncio.run(run())
+
+    def test_assist_history_masks_iban_and_records_errors_without_exception_text(self):
+        async def run():
+            view, _, calls, replies = self._assist_fixture("automatic")
+            iban = self.coordinator.store.data["accounts"][0]["iban"]
+            self.coordinator.store.data["bookings"][0]["sender"] = "Test " + iban
+            preview = await self._assist_preview()
+            self.assertNotIn("sender", preview["names"])
+            replies.append(iban)
+            for _ in range(2):
+                with self.assertRaises(self.bad_request):
+                    await view.post(self._request(preview), "open")
+            entries = self.history_store.data["entries"]
+            self.assertEqual([e["status"] for e in entries], ["error", "invalid"])
+            self.assertNotIn(iban, str(entries))
+            self.assertNotIn("Erika", str(entries))
+            self.assertIsNone(entries[0]["answer"])
+            self.assertEqual(entries[1]["prompt"], calls[0]["text"])
+        asyncio.run(run())
+
+    def test_only_saved_assist_choices_train_and_corrections_replace_the_example(self):
+        async def run():
+            view, _, calls, replies = self._assist_fixture()
+            self.coordinator.async_refresh = self.coordinator.async_refresh_data
+            data = self.coordinator.store.data
+            data["catalogs"]["categories"].append({"id": "other", "label": "Haushalt", "active": True})
+            preview = await self._assist_preview()
+            replies.append("K1")
+            result = await view.post(self._request({**preview, "confirmed": True}), "open")
+            rules = self.http.RuleSuggestionsView()
+            self.assertEqual((await rules.get(self._request()))["training_count"], 0)
+            for category in (result["suggestion"]["category_id"], "other"):
+                payload = {"allocations": [{"target": "household", "amount": 15.75, "category_id": category}]}
+                await self.http.BookingAllocationsView().post(self._request(payload), "open")
+                with patch.object(self.http.smart_rules.SimilarityModel, "fit", return_value=None) as fit:
+                    self.assertEqual((await rules.get(self._request()))["training_count"], 1)
+                    sample, = fit.call_args.args[0]
+                    self.assertEqual(json.loads(sample.split)[0]["category_id"], category)
+            self.assertEqual(len(calls), 1)
+        asyncio.run(run())
+
+    def test_log_keeps_recent_entries_across_reload_and_recovers_after_save_failure(self):
+        async def run():
+            from custom_components.finanzplaner.assist_log import AssistLog, LIMIT
+            log = self.coordinator.assist_log
+            self.history_store.data = {"entries": [{"index": n} for n in reversed(range(LIMIT))]}
+            with patch.object(self.history_store, "async_save", side_effect=OSError("storage")), \
+                    self.assertLogs("custom_components.finanzplaner.assist_log", level="WARNING"):
+                await log.append({"index": LIMIT})
+            self.assertFalse((await log.snapshot())["saved"])
+            await log.append({"index": LIMIT + 1})
+            result = await AssistLog(self.history_store).snapshot()
+            self.assertTrue(result["saved"])
+            self.assertEqual(len(result["entries"]), LIMIT)
+            self.assertEqual(result["entries"][0]["index"], LIMIT + 1)
+            self.assertEqual(result["entries"][-1]["index"], 2)
+        asyncio.run(run())
+
+    async def _review_page(self):
+        request = self._request()
+        request.query = {"status": "open"}
+        return await self.http.BookingHistoryView().get(request)
+
+    def test_online_opt_in_party_direction_strict_codes_and_persistent_reuse(self):
+        async def run():
+            from custom_components.finanzplaner.assist_log import AssistLog
+            view, options, calls, replies = self._assist_fixture("automatic")
+            data = self.coordinator.store.data
+            data["catalogs"]["categories"].extend([{"id": "x", "label": "Kino"}, {"id": "y", "label": "Bahn"}])
+            row = data["bookings"][0]
+            row.update(counterparty="Erika Beispiel", sender="Alex Muster", purpose="SEPA")
+            data["bookings"].append({**row, "id": "second"})
+            preview = await self._assist_preview()
+            self.assertIsNone(preview["web_field"])
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**preview, "web": True, "automatic_web": True}), "open")
+            self.assertFalse(calls)
+            options["booking_assist_web"] = True
+            preview = await self._assist_preview()
+            self.assertEqual(preview["web_field"], "recipient")
+            request = self._request()
+            request.query = {"assist_queue": "1"}
+            queue = await self.http.BookingHistoryView().get(request)
+            self.assertEqual(len(queue["queue"]), 2)
+            self.assertNotIn("Erika", str(queue))
+            replies.append(json.dumps({"code": "K1", "suchen": ["Erika Beispiel"],
+                                       "alternativen": ["K2", "K3"], "gruende": {"K2": "Test"}}))
+            payload = {**preview, "automatic_web": True}
+            result = await view.post(self._request(payload), "open")
+            self.assertEqual(len(result["options"]), 3)
+            self.assertEqual(result["options"][1]["hint"]["reason"], "Test")
+            self.assertIn("Erika Beispiel", calls[0]["text"])
+            self.assertNotIn("Alex Muster", calls[0]["text"])
+            self.coordinator.assist_log = AssistLog(self.history_store)
+            result = await view.post(self._request(payload), "second")
+            self.assertTrue(result["reused"])
+            self.assertEqual(len(calls), 1)
+            options["booking_assist_web"] = False
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request(payload), "second")
+            data["bookings"] = [{**row, "amount": 15, "counterparty": "Alex Muster"}]
+            options["booking_assist_web"] = True
+            await self.coordinator.store.async_save()
+            credit = await self._assist_preview()
+            self.assertEqual(credit["web_field"], "sender")
+            replies.append('{"code":"K1","alternativen":["K99"],"suchen":["Alex Muster"]}')
+            with self.assertRaises(self.bad_request):
+                await view.post(self._request({**credit, "automatic_web": True}), "open")
+        asyncio.run(run())
+
+    def test_card_merchant_search_excludes_card_numbers_and_ordinary_bank_text(self):
+        async def run():
+            view, options, calls, replies = self._assist_fixture("automatic")
+            options["booking_assist_web"] = True
+            row = self.coordinator.store.data["bookings"][0]
+            row.update(counterparty="", purpose="POS 55,00 K1 15.04. 18:12MUSTERLADEN 1234")
+            preview = await self._assist_preview()
+            self.assertEqual(preview["names"], {"merchant": "MUSTERLADEN"})
+            replies.append('{"code":"X","suchen":[]}')
+            await view.post(self._request({**preview, "automatic_web": True}), "open")
+            self.assertIn("MUSTERLADEN", calls[0]["text"])
+            for fragment in ("55,00", "1234", "18:12"):
+                self.assertNotIn(fragment, calls[0]["text"])
+            row["purpose"] = "SEPA 18:12FREITEXT"
+            await self.coordinator.store.async_save()
+            self.assertFalse((await self._assist_preview())["names"])
+        asyncio.run(run())
+
+    def test_feedback_is_bound_to_booking_and_counts_save_correction_and_rejection(self):
+        async def run():
+            view, _, calls, replies = self._assist_fixture()
+            self.coordinator.async_refresh = self.coordinator.async_refresh_data
+            data = self.coordinator.store.data
+            data["catalogs"]["categories"].append({"id": "other", "label": "Bahn"})
+            preview = await self._assist_preview()
+            replies.append('{"code":"K1","alternativen":["K2"]}')
+            result = await view.post(self._request({**preview, "confirmed": True}), "open")
+            reject, chosen = result["options"]
+            decision = self.http.PredictionView()
+            payload = {"action": "reject", "token": reject["token"]}
+            with self.assertRaises(self.bad_request):
+                await decision.post(self._request(payload), "different")
+            await decision.post(self._request(payload), "open")
+            await decision.post(self._request(payload), "open")
+            stats = (await self._review_page())["prediction_stats"]
+            self.assertEqual((stats["accepted"], stats["rejected"]), (0, 1))
+            for category in ("other", "category-groceries"):
+                payload = {"allocations": [{"target": "household", "amount": 15.75, "category_id": category}],
+                           "prediction_token": chosen["token"]}
+                await self.http.BookingAllocationsView().post(self._request(payload), "open")
+                stats = (await self._review_page())["prediction_stats"]
+                self.assertEqual(stats["accepted"], int(category == "other"))
+                self.assertEqual(stats["corrected"], int(category != "other"))
+                self.assertEqual(stats["rejected"], 1)
+            reread = storage.normalize_current_store_data(data, "Test")
+            self.assertEqual(data["prediction_feedback"], reread["prediction_feedback"])
+        asyncio.run(run())
+
+    def test_transfer_requires_unique_reciprocal_match_and_explicit_confirmation(self):
+        async def run():
+            self._assist_fixture()
+            data = self.coordinator.store.data
+            data["accounts"].append({"id": "second", "label": "Zweitkonto", "active": True})
+            row = data["bookings"][0]
+            row.update(counterparty="Beispiel", sender="Alex", recipient="Beispiel", purpose="")
+            data["bookings"].append({**row, "id": "peer", "account_id": "second", "amount": 15.75,
+                                     "counterparty": "Alex"})
+            page = await self._review_page()
+            for item in page["bookings"]:
+                self.assertEqual(item["smart_suggestion"]["source"], "transfer")
+                self.assertNotIn("assist_request", item)
+            decision = self.http.PredictionView()
+            token = page["bookings"][0]["prediction_options"][0]["token"]
+            payload = {"action": "transfer", "token": token}
+            with self.assertRaises(self.bad_request):
+                await decision.post(self._request(payload), "open")
+            data["bookings"].append({**row, "id": "other"})
+            await self.coordinator.store.async_save()
+            with self.assertRaises(self.bad_request):
+                await decision.post(self._request({**payload, "confirmed": True}), "open")
+            data["bookings"].pop()
+            await self.coordinator.store.async_save()
+            await decision.post(self._request({**payload, "confirmed": True}), "open")
+            self.assertEqual([b["transfer_id"] for b in data["bookings"]], ["peer", "open"])
+            self.assertEqual((await self._review_page())["prediction_stats"]["accepted"], 1)
+            await self.http.BookingUnresolveView().post(self._request(), "peer")
+            self.assertTrue(all(b["status"] == "unresolved" and not b.get("transfer_id") for b in data["bookings"]))
+            await decision.post(self._request({"action": "reject", "token": token}), "open")
+            for item in (await self._review_page())["bookings"]:
+                self.assertNotEqual(item.get("smart_suggestion", {}).get("source"), "transfer")
+        asyncio.run(run())
+
     def test_booking_assist_is_opt_in_and_never_uses_client_supplied_terms(self):
         async def run():
             view, options, calls, replies = self._assist_fixture("disabled")
@@ -550,7 +798,8 @@ class RuleViewTests(unittest.TestCase):
         async def run():
             view, options, calls, replies = self._assist_fixture("automatic")
             rows = self.coordinator.store.data["bookings"]
-            rows.append({**rows[0], "id": "prior", "status": "resolved", "amount": -20, "allocations": [
+            rows.append({**rows[0], "id": "prior", "status": "resolved", "amount": -20,
+                         "counterparty": "Anderer Laden", "purpose": "Fressnapf Premium Select", "allocations": [
                 {"target": "person.alex", "amount": 5, "category_id": "category-groceries", "pet_id": "pet-fio"},
                 {"target": "household", "amount": 15, "category_id": "category-groceries",
                  "area_id": "area-household", "project_id": "project-renovation"},
@@ -562,6 +811,7 @@ class RuleViewTests(unittest.TestCase):
             results = await asyncio.gather(*(view.post(self._request(args), "open") for _ in range(2)))
             self.assertEqual(results[0], results[1])
             self.assertEqual(len(calls), 1)
+            self.assertEqual(len(self.history_store.data["entries"]), 1)
             for private in ("alex", "fio", "Renovierung", "project-renovation", "Erika", "15.75"):
                 self.assertNotIn(private, calls[0]["text"])
             split = results[0]["suggestion"]["allocations"]
@@ -699,6 +949,9 @@ class RuleViewTests(unittest.TestCase):
             self.assertEqual(calls, [])
             response = await view.post(self._request({**args, "agent": agent}))
             self.assertEqual(response, {"choice": "B"})
+            entry = self.history_store.data["entries"][0]
+            self.assertEqual((entry["kind"], entry["answer"]), ("rule", "B"))
+            self.assertEqual(entry["prompt"], calls[0][2]["text"])
             domain, service, data, kwargs = calls[0]
             self.assertEqual((domain, service, data["agent_id"]), ("conversation", "process", agent))
             self.assertEqual(kwargs["context"], "user-context")
@@ -2020,6 +2273,8 @@ class RuleRegistrationTests(unittest.TestCase):
             http.RuleFromBookingView,
             http.RuleExportView,
             http.RuleImportView,
+            http.PredictionView,
+            http.AssistLogView,
             http.BookingAssistView,
             http.BookingDetailsView,
             http.BookingDeleteView,

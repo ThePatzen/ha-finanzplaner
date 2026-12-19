@@ -10,8 +10,9 @@ import json
 import re
 from typing import Any
 
+from . import predictions
 from .booking_assist import BookingChoices
-from .category_terms import CategoryTerms
+from .category_terms import CategoryTerms, savings_marker
 from .core import (
     _matching_conditions,
     _materialize_rule_allocations,
@@ -19,6 +20,7 @@ from .core import (
     rule_conditions,
     rule_match_fields,
     rule_payload_from_booking,
+    rule_suggestion,
     validate_rule_payload,
 )
 from .rule_learning import NeighbourIndex, SimilarityModel
@@ -26,6 +28,7 @@ from .rule_learning import NeighbourIndex, SimilarityModel
 MIN_HITS = 3
 MIN_PERCENT = 90
 MAX_RESULTS = 30
+MAX_EXAMPLES_PER_RULE = 3
 _GENERIC = {
     "zahlung", "rechnung", "überweisung", "lastschrift", "kartenzahlung",
     "auftrag", "sepa", "dauerauftrag", "abbuchung", "gutschrift", "pos", "gmbh",
@@ -80,12 +83,12 @@ def _samples(bookings, rules, reasons=None):
     for rule in rules:
         if isinstance(rule, dict) and rule.get("active") is True:
             try:
-                active.append((_normalize_conditions(rule_conditions(rule)), rule.get("priority", 100)))
+                active.append((_normalize_conditions(rule_conditions(rule)), rule))
             except ValueError:
                 continue
     for booking in bookings:
         if (booking.get("status") not in ("resolved", "unresolved") or booking.get("duplicate_of")
-                or booking.get("matched_rule") or booking.get("transfer_id")
+                or booking.get("transfer_id")
                 or not booking.get("account_id") or not booking.get("id")
                 or booking.get("currency", "EUR") != "EUR"):
             continue
@@ -94,11 +97,11 @@ def _samples(bookings, rules, reasons=None):
             if not fields["amount"].is_finite() or not fields["amount"]:
                 continue
             # Even invalid winners and conflicts must stay with the ordinary review flow.
-            covered = [priority for group, priority in active if _matching_conditions(group, fields)]
+            covered = [rule for group, rule in active if _matching_conditions(group, fields)]
+            if booking.get("matched_rule") and (not covered or booking["status"] != "resolved"):
+                continue
             if covered and reasons is not None and booking["status"] == "unresolved":
                 reasons[booking["id"]] = "rule"
-            if covered and 0 not in covered:
-                continue
             split = _split(booking) if booking["status"] == "resolved" else None
         except (ValueError, KeyError, TypeError, InvalidOperation):
             continue
@@ -106,11 +109,14 @@ def _samples(bookings, rules, reasons=None):
         text = f'{fields["counterparty"] or ""} {fields["purpose_contains"] or ""}'
         terms = {word for word in re.findall(r"\b[^\W\d_]{4,}\b", text[:512].casefold())
                  if word not in _BANK_WORDS}
-        yield Sample(booking, fields, split, words, terms), bool(covered)
+        yield Sample(booking, fields, split, words, terms), covered
 
 
 def _anchors(sample):
     """Use recurring text, leaving out transaction numbers and generic bank terms."""
+    if marker := savings_marker(sample.fields):
+        yield "purpose_contains", marker
+        return
     for field in ("counterparty", "purpose_contains"):
         text = sample.fields[field] or ""
         phrases = re.findall(r"[^\W\d_]+(?: [^\W\d_]+){0,2}", text[:160])
@@ -180,6 +186,9 @@ def _variant(conditions, split, history, pending, refs):
 def _candidates(rows, blocked, refs, model):
     for anchor, group in _groups(rows):
         field, phrase = next(iter(anchor.items()))
+        # A plain merchant rule would also match the purchase copied into a round-up.
+        if len({bool(savings_marker(row.fields)) for row in group}) > 1:
+            continue
         # Never create an observed tie with another priority-zero rule.
         if any(phrase.casefold() in (row.fields[field] or "").casefold() for row in blocked):
             continue
@@ -287,21 +296,61 @@ def _review_hints(rows, excluded, model, refs, terms, choices, review):
             review.hints[key] = keyword
 
 
-def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
+def _verified_rule_history(candidates, refs):
+    """Use only current, unambiguous rules that reproduce the saved allocation."""
+    seen = set()
+    for row, matching in sorted(candidates, key=lambda pair: str(pair[0].booking.get("booking_date", "")),
+                                reverse=True):
+        booking = row.booking
+        account = refs["accounts"].get(row.fields["account_id"])
+        if account is None or account.get("active") is False or booking["id"] in seen:
+            continue
+        applied = booking.get("matched_rule")
+        if applied and (not isinstance(applied, dict) or not isinstance(applied.get("rule_id"), str)):
+            continue
+        try:
+            suggestion = rule_suggestion(booking, matching, **refs)["suggestion"]
+            if not suggestion:
+                continue
+            key = suggestion["rule_id"]
+            if not key or (applied and key != applied["rule_id"]):
+                continue
+            if row.split != _split({**booking, "allocations": suggestion["allocations"]}):
+                continue
+        except (ValueError, KeyError, TypeError, InvalidOperation):
+            continue
+        seen.add(booking["id"])
+        yield key, row
+
+
+def analyze(bookings, rules, dismissed, *, booking_assist=False, feedback=None, **refs):
     """Build local previews and draft-only booking hints. Never change the ledger."""
     groups = defaultdict(list)
     blocked = defaultdict(list)
     training = []
+    rule_candidates = []
     review = _Review()
     for row, covered in _samples(bookings, rules, review.reasons):
         scope = row.fields["account_id"], row.fields["direction"]
         if covered:
-            blocked[scope].append(row)
+            if row.split:
+                rule_candidates.append((row, covered))
+            if any(rule.get("priority") == 0 for rule in covered):
+                blocked[scope].append(row)
             continue
         groups[scope].append(row)
         if row.split:
             training.append(row)
-    model = SimilarityModel.fit(training)
+    # Full history is needed to distinguish a single refund from repeated identical payments.
+    # Limit training separately. Neither collection contributes votes to manual consensus.
+    rule_history, rule_examples = [], []
+    counts = Counter()
+    for key, row in _verified_rule_history(rule_candidates, refs):
+        rule_history.append(row)
+        if counts[key] < MAX_EXAMPLES_PER_RULE:
+            rule_examples.append(row)
+            counts[key] += 1
+    model = SimilarityModel.fit(training + rule_examples)
     candidates = []
     for scope, rows in groups.items():
         if len(rows) >= MIN_HITS:
@@ -337,10 +386,15 @@ def analyze(bookings, rules, dismissed, *, booking_assist=False, **refs):
     for (account_id, _), rows in groups.items():
         account = refs["accounts"].get(account_id)
         if account is not None and account.get("active") is not False:
-            _review_hints(rows, excluded, model, refs, terms, choices, review)
+            ordinary, savings = [], []
+            for row in rows:
+                (savings if savings_marker(row.fields) else ordinary).append(row)
+            for subset in (ordinary, savings):
+                _review_hints(subset, excluded, model, refs, terms, choices, review)
         else:
             review.reasons.update({row.booking["id"]: "account" for row in rows if row.booking["status"] == "unresolved"})
-    return {"suggestions": suggestions, "hints": {k: v for k, v in review.hints.items() if v},
+    ranked = predictions.enrich(groups, rule_history, review, terms, refs, feedback or {})
+    return {"predictions": ranked, "suggestions": suggestions, "hints": {k: v for k, v in review.hints.items() if v},
             "booking_requests": review.requests, "assist_reasons": review.reasons,
-            "training_count": len(training), "available": available,
+            "training_count": len(training), "rule_training_count": len(rule_examples), "available": available,
             "model_used": model is not None, "dismissed_count": len(dismissed)}

@@ -44,6 +44,31 @@ bedient.
 Aufteilungsentwürfe. `rule_learning.py` trainiert bei ausreichenden Beispielen
 ein kleines Netz auf Paaren von Buchungen. Sein Ähnlichkeitswert dient der
 Sortierung und der Auswahl ähnlicher Buchungen für neue Gegenparteien.
+`training_count` zählt manuelle Beispiele ohne Regeltreffer einschließlich
+gespeicherter Assist-Entwürfe. `rule_training_count` zählt separat die
+bis zu drei jüngsten verwertbaren Buchungen je aktiver Regel. Dazu prüft
+`rule_suggestion` die aktuell passende Regelmenge auf Priorität, Konflikte
+und Referenzen. Die kanonische Aufteilung muss übereinstimmen, bei
+automatischer Zuordnung auch die ursprüngliche Regel-ID. Die so begrenzten
+Trainingsbeispiele liefern keine Stimmen im `NeighbourIndex`.
+
+`predictions.py` wertet davon getrennt manuelle und aktuell verifizierte
+regelbasierte Zuordnungen aus. Händler und Textmuster werden nach Konto
+und Richtung gruppiert. Gespeicherte Entscheidungen erhöhen das Gewicht
+der tatsächlichen Kategorie. Korrekturen und Ablehnungen liefern negative
+Beispiele. Die zeitliche Erkennung verlangt zwei frühere Zahlungen mit
+höchstens fünf Prozent Betragsabweichung. Für einen konkreten Erstattungsbezug
+muss genau ein passender Einkauf innerhalb von 120 Tagen vorliegen.
+
+Die Buchungsliste liefert `prediction_options` und `prediction_stats`.
+Angebote sind über eine serverseitige Kennung an die jeweilige Buchung
+gebunden. `prediction_token` beim Speichern der Aufteilung hinterlegt
+die erwartete Kategorie oder einen Fingerabdruck der Aufteilung unter
+`prediction_feedback`. Die Auswertung vergleicht die aktuelle Zuordnung
+mit dieser Erwartung. `POST /api/finanzplaner/bookings/{booking_id}/prediction`
+verarbeitet `reject` oder `transfer`. Letzteres prüft das Paar erneut und
+nutzt die Validierung der Planung vor der gemeinsamen Übernahme. Nur mit
+`transfer_from_review` markierte leere Seiten werden beim Lösen wieder offen.
 
 Für offene Buchungen ohne Regelvorschlag durchsucht `NeighbourIndex` pro Konto
 und Richtung je Suchwort bis zu 64 aktuelle manuelle Beispiele. Die Rangfolge
@@ -68,7 +93,7 @@ oder der verfügbaren HA-Personen macht den Zwischenspeicher ungültig.
 `GET /api/finanzplaner/rules/suggestions` liefert die Vorschauen, `POST`
 übernimmt, verwirft oder vergleicht eine Variante bzw. setzt Ablehnungen zurück.
 Der optionale Aufruf von `conversation.process` nutzt den Benutzerkontext.
-Freitext des Agenten wird weder angezeigt noch ausgeführt.
+Agententext erscheint ausschließlich als Text im zugriffsgeschützten Protokoll.
 
 ### Assist in der Buchungsprüfung
 
@@ -78,13 +103,22 @@ einen festen Wortschatz ab. Die lokale Analyse ergänzt validierte historische
 Aufteilungen. Die Buchungsliste liefert eine Vorschau unter `assist_request`
 auch neben einem lokalen Vorschlag oder erklärt mit `assist_reason`, warum
 keine Anfrage möglich ist. Bei `needs_topic` ist ein ausdrücklich bestätigtes
-Stichwort aus `assist_topics` erforderlich.
+Stichwort aus `assist_topics` oder eine Namensfreigabe erforderlich.
+Die Vorschauversion umfasst auch die zulässigen Namen. Bei der Einzelanfrage
+übermittelt das Panel in `name_fields` ausgewählte Rollen wie `sender`,
+`recipient` oder `merchant`. Bei aktiver Option `booking_assist_web` kann
+das Panel mit `automatic_web` die serverseitig bestimmte Gegenpartei anfragen.
+Die geprüfte Vorschau liefert alle Werte. Bei Websuche verlangt der Server
+eine JSON-Antwort mit `code` und `suchen`. Ein Vorschlag erfordert mindestens eine vom Agenten gemeldete
+Suche. Die Begriffe müssen genau zu den freigegebenen Namen passen.
+Bis zu zwei weitere angebotene Kategoriecodes sind in `alternativen`
+zulässig. Erläuterungen aus `gruende` erscheinen nur als maskierter Text.
 
 Im Modus `manual` bestätigt der Benutzer den Versand. Bei `automatic`
 fragt das Panel nacheinander geeignete Buchungen der aktuellen Seite ohne
 lokalen Vorschlag ab. Für die explizite Sammelprüfung liefert
 `GET /api/finanzplaner/bookings?assist_queue=1` unabhängig von Filtern und
-Seitengröße nur IDs und Vorschauversionen, Einstellungen und Zähler je
+Seitengröße nur IDs, Vorschauversionen, gegebenenfalls die Suchrolle, Einstellungen und Zähler je
 Ausschlussgrund. Die Sammelprüfung umfasst auch Zweitmeinungen. Kein GET
 ruft den Agenten auf. Nach Bestätigung sendet das Panel einzelne Anfragen
 bis zum Abschluss, Abbruch, Verlassen der Prüfliste oder ersten Fehler.
@@ -93,9 +127,20 @@ bis zum Abschluss, Abbruch, Verlassen der Prüfliste oder ersten Fehler.
 Vorschauversion, Stichwort und erforderliche Bestätigung. Der Server erstellt
 die Anfrage selbst und ordnet den Antwortcode einer lokalen Kategorie, einer
 früheren Aufteilung oder der manuellen Prüfung zu. Die letzten 500 Antworten
-im automatischen Modus bleiben pro Coordinator im Arbeitsspeicher. Das Panel
-hält Ergebnisse pro Buchung, Modus, Agent und Vorschauversion über Seitenwechsel
-hinweg vor. Erst das Speichern im Aufteilungsdialog ändert die Buchung.
+im automatischen Modus bleiben pro Coordinator im Arbeitsspeicher. Anfragen
+mit Namen umgehen diesen Cache. Bei automatischer Suche können identische
+Anfragen anhand des Agenten, des Prompts und der lokalen Auswahl bis zu
+30 Tage lang eine gültige Kategorieantwort aus dem Protokoll verwenden.
+Das Panel hält Ergebnisse pro Buchung,
+Modus, Agent und Vorschauversion über Seitenwechsel hinweg vor. Erst das Speichern im Aufteilungsdialog ändert die Buchung.
+
+`GET /api/finanzplaner/assist-log` liest die letzten 200 Anfragen aus dem
+separaten privaten HA-Store `finanzplaner.assist_log` (Version 1). Ohne
+vorhandenes Protokoll beginnt die Liste leer. Der Store enthält Zeit, Agent,
+Anfrageart, Prompt, Antwort bis 4.000 Zeichen, Status und gegebenenfalls
+Auswahl sowie gemeldete Suchen. Der Schreibzugriff ist serialisiert und
+ändert die Revision der Finanzdaten nicht. Bei Schreibfehlern zeigt das
+Panel eine Warnung. Der Agent wird dafür kein zweites Mal aufgerufen.
 
 ## 4. Import-Datenfluss
 

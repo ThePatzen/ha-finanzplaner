@@ -8,11 +8,25 @@ import unicodedata
 # Catalogue names on the left also serve as search terms. The right side
 # contains related booking terms, never new categories to create.
 _EXPENSES = (
+    (("Bargeld", "Bargeldbehebung"), ("SB Auszahlung", "Bankomatbehebung", "Bargeldabhebung")),
     (("Kraftstoff", "Tanken", "Treibstoff", "Sprit"), ("Diesel", "Benzin", "Tankstelle", "Super 95")),
-    (("Lebensmittel", "Supermarkt"), ("Billa", "Interspar", "Eurospar", "Lidl", "Penny Markt", "Hofer KG")),
+    (("Lebensmittel", "Supermarkt", "Lebensmittel und Haushalt"),
+     ("Billa", "Interspar", "Eurospar", "Lidl", "Penny Markt", "Hofer KG", "Hofer dankt", "Spar dankt", "MPreis")),
+    (("Kommunikation", "Telekommunikation"),
+     ("Mobilfunk", "Handyrechnung", "Mobilfunkrechnung", "Internetanschluss", "Glasfaser", "Glas INET",
+      "Glas TEL", "Hot Telekom", "Telekom", "Magenta Telekom")),
+    (("Hosting", "Webhosting"), ("Hetzner", "Webhoster", "Servermiete")),
+    (("Wasser", "Wassergebühren"), ("Abwasser", "Wassergebühr", "Wasserabschlag")),
+    (("Möbel", "Möbel und Einrichtung"), ("IKEA", "JYSK", "XXXLutz", "Möbelhaus")),
+    (("Baumarkt",), ("Bauhaus", "Hornbach", "OBI", "Hagebaumarkt")),
+    (("Pflanzen", "Garten"), ("Dehner", "Gartencenter", "Gärtnerei")),
+    (("Tierbedarf",), ("Vet Concept", "Fressnapf", "Zooplus")),
+    (("Mobilität", "Verkehr"), ("Parkgarage", "Parkhaus", "Easypark", "Parkster", "ASFINAG", "Maut", "Tankstelle")),
+    (("Spenden", "Spende"), ("Spendenbeitrag", "Förderbeitrag", "Vier Pfoten Stiftung")),
+    (("Abos", "Abonnements"), ("Spotify", "Netflix", "Disney Plus", "Prime Video", "SKYX", "ChatGPT")),
     (("Restaurant", "Gastronomie", "Essen gehen"), ("Gasthaus", "Pizzeria", "Wirtshaus")),
     (("Miete", "Wohnungsmiete"), ("Mietzins", "Monatsmiete", "Mietzahlung")),
-    (("Strom", "Stromkosten", "Elektrizität"), ("Stromrechnung", "Stromabschlag", "Stromlieferung")),
+    (("Strom", "Stromkosten", "Elektrizität"), ("Stromrechnung", "Stromabschlag", "Stromlieferung", "TIWAG")),
     (("Heizung", "Heizkosten"), ("Fernwärme", "Heizöl", "Gasrechnung")),
     (("Internet", "Breitband"), ("Glasfaser", "Internetanschluss")),
     (("Mobilfunk", "Handy", "Telefon"), ("Handyrechnung", "Mobilfunkrechnung", "Handytarif")),
@@ -34,9 +48,17 @@ _INCOME = (
 
 def _words(text):
     # Keep digits inside tokens so reference numbers cannot turn into words.
+    # Card records may join a timestamp directly to the merchant.
+    text = re.sub(r"(?<!\w)(?:[01]?\d|2[0-3]):[0-5]\d(?=[^\W\d_])", " ", text or "")
     text = unicodedata.normalize("NFC", text or "").casefold()
     text = text.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
     return tuple(re.findall(r"[^\W_]+", text))
+
+
+def savings_marker(fields):
+    # Savings round-ups repeat the text of the original purchase.
+    match = re.search(r"\bsparen\s*zu\b", fields["purpose_contains"] or "", re.I)
+    return match[0] if match else None
 
 
 class CategoryTerms:
@@ -72,10 +94,16 @@ class CategoryTerms:
                 phrase = _words(term)
                 self.index[phrase[0]].append((phrase, direction, key, term))
 
-    def match(self, fields):
+    def candidates(self, fields):
+        if savings_marker(fields):
+            return []
         matches = {}
         for field, column in (("purpose", "purpose_contains"), ("counterparty", "counterparty")):
             words = _words(fields[column])
+            if column == "purpose_contains" and re.match(
+                r"^\s*AUTOMAT\s+\d{5,}\s+K\d+\s+\d{2}\.\d{2}\.\s+\d{2}:\d{2}\s*$", fields[column] or "", re.I
+            ):
+                words = ("bankomatbehebung",)
             for i, word in enumerate(words):
                 for phrase, direction, key, term in self.index.get(word, ()):
                     if direction and direction != fields["direction"]:
@@ -86,4 +114,8 @@ class CategoryTerms:
                                                  "field": field, "term": term})
         # A specific child explains a parent hit. Unrelated hits remain ambiguous.
         unique = matches.keys() - {self.parents[key] for key in matches}
-        return matches[unique.pop()] if len(unique) == 1 else None
+        return [item for key, item in matches.items() if key in unique]
+
+    def match(self, fields):
+        matches = self.candidates(fields)
+        return matches[0] if len(matches) == 1 else None

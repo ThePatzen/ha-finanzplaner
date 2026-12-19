@@ -56,7 +56,7 @@ class AccountsAndMigrationTests(unittest.TestCase):
             "Testhaushalt",
         )
 
-        self.assertEqual(migrated["version"], 5)
+        self.assertEqual(migrated["version"], 6)
         self.assertEqual(len(migrated["accounts"]), 1)
         self.assertEqual(
             migrated["bookings"][0]["account_id"],
@@ -157,13 +157,16 @@ class AccountsAndMigrationTests(unittest.TestCase):
             upgraded = asyncio.run(store._store._async_migrate_func(3, 0, v3))
             v4 = dict(upgraded, version=4)
             v4.pop("dismissed_rule_suggestions")
-            v5 = asyncio.run(store._store._async_migrate_func(4, 0, v4))
-            self.assertEqual(v5, {**v4, "version": 5, "dismissed_rule_suggestions": []})
+            current = asyncio.run(store._store._async_migrate_func(4, 0, v4))
+            self.assertEqual(current, {**v4, "version": 6, "dismissed_rule_suggestions": []})
+            v5 = dict(current, version=5)
+            v5.pop("prediction_feedback")
+            self.assertEqual(asyncio.run(store._store._async_migrate_func(5, 0, v5)), current)
             v5["dismissed_rule_suggestions"] = ["a" * 64, "invalid", "a" * 64]
             self.assertEqual(migrate_store_data(v5, "Testhaushalt")["dismissed_rule_suggestions"], ["a" * 64])
 
-        self.assertEqual(loaded["version"], 5)
-        self.assertEqual(upgraded["version"], 5)
+        self.assertEqual(loaded["version"], 6)
+        self.assertEqual(upgraded["version"], 6)
         self.assertEqual(upgraded["rules"][0]["conditions"], {
             "operator": "and", "items": [{"direction": "expense"}],
         })

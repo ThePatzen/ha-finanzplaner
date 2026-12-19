@@ -87,7 +87,7 @@ nicht gespeichert.
 
 - **Update** – Erstelle zuerst ein Backup. Installiere die neue Version über
   Marketplace oder HACS und starte Home Assistant neu. Der lokale Speicher
-  wird automatisch auf Version 5 aktualisiert. Bestehende Regeln, Aufteilungen
+  wird automatisch auf Version 6 aktualisiert. Bestehende Regeln, Aufteilungen
   und Kontoverknüpfungen bleiben erhalten.
 - **Entfernen** – Lösche zuerst den Eintrag unter **Einstellungen → Geräte &
   Dienste → Finanzplaner**. Deinstalliere danach das Paket über Marketplace
@@ -275,6 +275,16 @@ nutzt der Vergleich die Wortüberschneidung und das Verhältnis der Beträge.
 Die Auswertung läuft lokal ohne Assist. Das Modell wird bei Bedarf berechnet
 und nur im Arbeitsspeicher gehalten.
 
+Für das Training zählt die gespeicherte Aufteilung. Das gilt auch, wenn du
+einen KI-Vorschlag übernommen oder vor dem Speichern korrigiert hast.
+Eine KI-Antwort allein liefert kein Trainingsbeispiel. Zusätzlich nutzt
+das Netz pro aktiver Regel bis zu drei der jüngsten passenden Buchungen.
+Die Regel muss heute noch eindeutig gewinnen und die gespeicherte Aufteilung
+ergeben. Bei automatisch zugeordneten Buchungen muss auch die Regel-ID
+übereinstimmen. Die Begrenzung auf drei gilt für das Training. Für die Trefferquote und
+die Mindestzahl ähnlicher Buchungen zählen weiterhin nur manuelle
+Bestätigungen ohne Regeltreffer.
+
 ### Kategorievorschläge aus Begriffen
 
 Auch ohne bisherige Buchungen kann der Finanzplaner unter **Buchungen prüfen**
@@ -282,15 +292,68 @@ eine vorhandene Kategorie vorschlagen. Er sucht in der Gegenpartei und im
 Verwendungszweck nach vollständigen Kategorienamen und nach Begriffen aus
 einer lokalen Wortliste. So kann „Diesel“ auf „Kraftstoff“, „Tierklinik“ auf
 „Tierarzt“ und „Lohnzahlung“ bei einer Einnahme auf „Gehalt“ hinweisen.
+Auch Kartentexte mit direkt angehängter Uhrzeit wie `10:35HOT TELEKOM`
+liefern einen Hinweis auf „Kommunikation“. Bei kommunalen Versorgern
+unterscheidet der Finanzplaner Anschlüsse und Wasser anhand der Leistung.
 
 Der Hinweis zeigt den erkannten Begriff und das Feld. Mit **Kategorie übernehmen**
 füllst du nur leere Kategoriefelder im Entwurf. Die Zuordnung von Personen und
 Beträgen bleibt unverändert. Es werden keine Kategorien angelegt.
 
 Regeln und Vorschläge aus ähnlichen Buchungen haben Vorrang. Widersprechen
-vergleichbare Zuordnungen dem Begriff oder passen mehrere voneinander unabhängige
-Kategorien, entfällt der Begriffsvorschlag. Bei einer passenden Ober- und
-Unterkategorie wird die Unterkategorie bevorzugt.
+vergleichbare Zuordnungen einem einzelnen Begriff, entfällt der Begriffsvorschlag.
+Bei mehreren passenden Kategorien kannst du Alternativen vergleichen. Bei
+einer passenden Ober- und Unterkategorie wird die Unterkategorie bevorzugt.
+Sparbuchungen mit dem Vermerk „Sparen zu“ werden getrennt von den
+ursprünglichen Einkäufen ausgewertet.
+
+### Händler, regelmäßige Zahlungen und Erstattungen
+
+In **Buchungen prüfen** schlägt der Finanzplaner auch bei wenigen früheren
+Zahlungen passende Kategorien vor. Er vergleicht bereinigte Händlernamen
+und Verwendungszwecke je Konto und Zahlungsrichtung. Kartenuhrzeiten und
+wechselnde Nummern lässt er dabei weg. Dafür berücksichtigt er auch frühere
+Regelzuordnungen, wenn die Regel weiterhin eindeutig passt. Erklärungen
+zeigen die Grundlage der Empfehlung. Bei mehreren plausiblen Kategorien
+kannst du bis zu drei Vorschläge vergleichen. Erst **Aufteilung speichern**
+bestätigt deine Auswahl.
+
+- **Wiederkehrende Zahlung** setzt zwei frühere passende Zahlungen mit
+  vergleichbarem Betrag voraus. Die Prüfung berücksichtigt wöchentliche,
+  monatliche, vierteljährliche und jährliche Zahlungen.
+- **Erstattung** sucht für Gutschriften einen gleich hohen Einkauf auf
+  demselben Konto in den letzten 120 Tagen. Der Händler muss dazu passen.
+  Bei einem erkennbaren Storno ohne eindeutigen Einkauf bleibt es bei einem
+  Kategoriehinweis.
+- **Mögliche Umbuchung** zeigt zwei offene Buchungen mit gleichem Tag und
+  Gegenbetrag auf unterschiedlichen Konten. Absender und Empfänger müssen
+  übereinstimmen. **Umbuchung prüfen** zeigt dir beide Konten. Erst
+  **Beide übernehmen** verknüpft die Buchungen. Wenn du die Verknüpfung
+  in der Planung löst, erscheinen beide wieder in der Prüfliste, sofern
+  sie keine eigene Aufteilung haben.
+
+### Aus Vorschlägen lernen
+
+Unter **Buchungshistorie → Vorschlagsstatistik** siehst du die lokale
+Abdeckung aller offenen Buchungen und die Abdeckung der aktuellen Seite
+einschließlich der KI-Antworten. Die Tabelle zeigt Entscheidungen je Quelle
+für den gesamten Haushalt seit Einführung der Statistik.
+
+- Eine Übernahme zählt beim Speichern. Bei einem Kategorievorschlag zählt
+  die Kategorie, bei einer Aufteilung zählen auch Beträge, Ziele und weitere
+  Zuordnungen. Spätere Änderungen aktualisieren den bestehenden Eintrag.
+  Eine bestätigte Umbuchung zählt als eine Entscheidung.
+- **Ablehnen** blendet diese Empfehlung für die Buchung aus. Eine Ablehnung
+  und die spätere Übernahme eines anderen Vorschlags zählen getrennt.
+  Das Öffnen der Liste und unbeantwortete Vorschläge zählen nicht.
+- Der Prozentwert zeigt den Anteil unveränderter Übernahmen an allen
+  Entscheidungen. Er misst die bisherige Nutzung. Er ist keine Aussage
+  über die Sicherheit der nächsten Empfehlung.
+
+Die endgültige Kategorie bekommt für ähnliche Zahlungen mehr Gewicht.
+Eine korrigierte oder ausdrücklich abgelehnte Kategorie erhält weniger
+Gewicht, sobald die Buchung zugeordnet ist. Ein erneutes Öffnen entfernt
+die Wertung der Übernahme. Die Statistik bleibt in Home Assistant.
 
 ### Codex Assist und andere Assist-Agenten
 
@@ -310,7 +373,26 @@ Mit **KI-Vorschlag anfordern** kannst du dir für diese Buchungen eine zweite
 Einschätzung holen. Beide Vorschläge bleiben sichtbar. Erkennt der
 Finanzplaner bei einem unbekannten Händler keinen geeigneten Begriff,
 wähle ein neutrales **Stichwort für Assist** wie „Tierbedarf“ und bestätige
-den Versand. Solche Buchungen werden nur einzeln auf Anfrage geprüft.
+den Versand. Alternativ kannst du **Namen online prüfen** wählen.
+
+**Namen online prüfen** erscheint bei geeigneten Absendern, Empfängern
+oder erkannten Kartenhändlern. Wähle die Namen und prüfe die Vorschau.
+Auch Privatnamen sind möglich. Erst nach deiner Freigabe für diese Buchung
+darf der Agent die ausgewählten Namen einzeln im Web suchen. Das setzt
+einen Agenten mit Webzugriff voraus. Der Finanzplaner bittet ihn, bei
+fehlendem Zugriff oder unklarer Identität auf eine Empfehlung zu verzichten.
+Standardmäßig gehen bei automatischen und gesammelten Prüfungen keine
+Namensfelder an den Agenten.
+
+**Namen automatisch online prüfen** ist eine zusätzliche Freigabe in den
+Einstellungen der Integration. Sie gilt nur im Modus **Automatisch**.
+Fehlt ein lokaler Vorschlag, darf der Agent bei Ausgaben den Empfänger
+oder einen erkannten Kartenhändler suchen, bei Einnahmen den Absender.
+Das gilt auch für Privatnamen und für die Sammelprüfung. Diese Freigabe
+kann Kosten verursachen. Schalte sie aus, um wieder einzeln zu entscheiden.
+Für identische Anfragen mit demselben Agenten und derselben Auswahl kann
+der Finanzplaner eine Kategorieantwort aus dem lokalen Protokoll bis zu
+30 Tage wiederverwenden. Manuell freigegebene Suchen fragen erneut an.
 
 **Alle offenen Buchungen mit KI prüfen** berücksichtigt alle Seiten,
 Zeiträume und Konten, auch wenn gerade ein Filter aktiv ist. Vor dem Start
@@ -325,8 +407,8 @@ Verlassen der Prüfliste oder bei einem Fehler hält die Prüfung an. Bereits
 erhaltene Antworten bleiben beim Blättern und Filtern im geöffneten Panel
 für unveränderte Anfragen verfügbar.
 
-Der Agent darf eine vorhandene Kategorie, ein Aufteilungsmuster aus ähnlichen
-manuell bestätigten Buchungen oder die manuelle Prüfung empfehlen. Die
+Der Agent darf bis zu drei vorhandene Kategorien, ein Aufteilungsmuster aus
+ähnlichen manuell bestätigten Buchungen oder die manuelle Prüfung empfehlen. Die
 Prüfliste kennzeichnet die Empfehlung als **KI-Vorschlag**. Kontrolliere
 insbesondere die Personen, Tiere und Projekte einer Aufteilung. Erst
 **Aufteilung speichern** bestätigt die Buchung. Es entsteht keine Regel.
@@ -339,9 +421,21 @@ Dazu kommen Kategorieoptionen aus demselben Wortschatz und gegebenenfalls
 Prozentanteile, anonyme Zielarten, Hinweise auf Tier, Bereich oder Projekt und
 Trefferzahlen früherer Aufteilungen. Diese Angaben können Rückschlüsse auf
 Einkäufe erlauben. Die Anfrage enthält keine vollständigen Buchungstexte,
-Kontodaten, Eurobeträge, IDs oder Namen von Haushaltsmitgliedern. Die
-automatische Prüfung verwendet bereits erhaltene Antworten für unveränderte
-Anfragen erneut, solange sie im Arbeitsspeicher verfügbar sind.
+Kontodaten, Eurobeträge oder IDs. Die Namenssuche kann auch den Namen eines
+Haushaltsmitglieds enthalten, wenn du ihn auswählst oder die automatische
+Suche freigibst. Die automatische Prüfung
+verwendet bereits erhaltene Antworten für unveränderte Anfragen erneut,
+solange sie im Arbeitsspeicher verfügbar sind.
+
+**KI-Abfrageprotokoll.** Unter **Buchungshistorie → KI-Abfrageprotokoll**
+siehst du die letzten 200 Anfragen für Buchungen und Regelvergleiche.
+Öffne einen Eintrag für den genauen Anfragetext, Agenten und die Antwort
+(bis zu 4.000 Zeichen). Die Übersicht übersetzt den Antwortcode in die
+angebotene Auswahl. Bei Namenssuchen stammen die angezeigten Suchbegriffe
+vom Agenten. Der Finanzplaner kann die Websuche nicht unabhängig bestätigen.
+Das lokale Protokoll kann freigegebene Privatnamen enthalten und ist für
+alle mit Finanzplaner-Zugriff sichtbar. IBANs werden maskiert. Eine bereits
+zwischengespeicherte Empfehlung erzeugt keinen weiteren Eintrag.
 
 **Regelvergleich.** Unabhängig vom Modus für Buchungen kannst du bei einem
 ausgewählten Agenten unter **Regeln → Intelligente Vorschläge** mit **Assist

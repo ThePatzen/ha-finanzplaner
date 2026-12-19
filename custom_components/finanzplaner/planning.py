@@ -141,6 +141,16 @@ def _free_booking(data, key):
     return row
 
 
+def release_transfer(data, row):
+    """Only reopen an empty side that was explicitly resolved as an open transfer."""
+    row.pop("transfer_id", None)
+    if row.pop("transfer_from_review", False) and not row.get("allocations"):
+        row["status"] = "unresolved"
+    record = data.get("prediction_feedback", {}).get(row.get("id"), {})
+    if record.get("choice", {}).get("peer"):
+        record.pop("choice")
+
+
 def apply_action(data, payload, today):
     """Validate all inputs before changing the store. Never infer a saved link."""
     action = payload.get("action")
@@ -169,8 +179,8 @@ def apply_action(data, payload, today):
             other = _find(data, "bookings", row["transfer_id"])
             if other.get("transfer_id") != row["id"]:
                 raise ValueError("Die Gegenbuchung stimmt nicht überein.")
-            other.pop("transfer_id")
-            row.pop("transfer_id")
+            release_transfer(data, other)
+            release_transfer(data, row)
         row.pop("plan_item_id", None)
         row.pop("settled", None)
         row.pop("saving_payment", None)

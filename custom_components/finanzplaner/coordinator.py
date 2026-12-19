@@ -7,8 +7,10 @@ from datetime import timedelta
 import logging
 from typing import Any
 
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .assist_log import AssistLog
 from .const import DOMAIN
 from .core import overview_values
 from .planning import warnings
@@ -23,6 +25,7 @@ class FinanzplanerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def __init__(self, hass: Any, store: FinanceStore) -> None:
         self.store = store
+        self.assist_log = AssistLog(Store(hass, 1, f"{DOMAIN}.assist_log", private=True))
         self.pending_excel_previews: dict[str, ExcelImportPreview] = {}
         super().__init__(
             hass,

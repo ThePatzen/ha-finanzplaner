@@ -63,7 +63,7 @@ def _dot(weights, values):
 
 
 class SimilarityModel:
-    """Five tanh units and a sigmoid trained on equal/different manual splits."""
+    """Five tanh units and a sigmoid trained on equal/different verified splits."""
 
     def __init__(self, rng):
         self.hidden = [[rng.uniform(-0.5, 0.5) for _ in range(6)] for _ in range(5)]

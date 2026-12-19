@@ -8,6 +8,7 @@ import base64
 from copy import deepcopy
 from functools import wraps
 import hashlib
+import json
 import io
 import logging
 import re
@@ -18,10 +19,10 @@ import zipfile
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
-from . import planning, smart_rules
+from . import planning, predictions, smart_rules
 from .access import can_access
 from .booking_assist import TOPICS
-from .const import CONF_BOOKING_ASSIST, CONF_RULE_AGENT, DOMAIN
+from .const import CONF_ASSIST_WEB, CONF_BOOKING_ASSIST, CONF_RULE_AGENT, DOMAIN
 from .core import (
     Booking,
     CATALOG_KINDS,
@@ -2134,15 +2135,17 @@ async def _rule_analysis(coordinator, hass):
     # Copy only normalized fields, never uploaded bank files or source records.
     columns = ("id", "status", "amount", "direction", "currency", "booking_date",
                "account_id", "counterparty", "counterparty_account", "purpose", "sender",
-               "allocations", "matched_rule", "duplicate_of", "transfer_id")
+               "allocations", "matched_rule", "duplicate_of", "transfer_id", "plan_item_id")
     bookings = []
     for row in store.data.get("bookings", []):
         if not isinstance(row, dict) or row.get("status") not in ("resolved", "unresolved"):
             continue
-        if row.get("matched_rule") or row.get("duplicate_of") or row.get("transfer_id"):
+        if row.get("duplicate_of") or row.get("transfer_id"):
             continue
         snapshot = {field: row[field] for field in columns if field in row}
         snapshot["recipient"] = booking_recipient(row)
+        if isinstance(row.get("matched_rule"), dict) and row["matched_rule"]:
+            snapshot["matched_rule"] = {"rule_id": row["matched_rule"].get("rule_id")}
         if isinstance(row.get("allocations"), list):
             snapshot["allocations"] = [dict(a) for a in row["allocations"] if isinstance(a, dict)]
             if len(snapshot["allocations"]) != len(row["allocations"]):
@@ -2153,8 +2156,11 @@ async def _rule_analysis(coordinator, hass):
     refs = deepcopy(dict(accounts=_rule_accounts(coordinator), catalogs=_rule_catalogs(coordinator),
                          pets=_pet_records(coordinator), valid_targets=targets))
 
+    feedback = deepcopy(store.data.get("prediction_feedback", {}))
+
     def evaluate():
-        return smart_rules.analyze(bookings, rules, dismissed, booking_assist=enabled, **refs)
+        result = smart_rules.analyze(bookings, rules, dismissed, booking_assist=enabled, feedback=feedback, **refs)
+        return {**result, "feedback": feedback}
 
     job = asyncio.ensure_future(hass.async_add_executor_job(evaluate))
     coordinator.rule_analysis = (key, job)
@@ -2181,7 +2187,10 @@ def _booking_assist_settings(hass):
     mode = _assist_options(hass).get(CONF_BOOKING_ASSIST)
     agent = _rule_agent(hass)
     if mode in ("manual", "automatic") and agent:
-        return {"mode": mode, "agent": agent}
+        settings = {"mode": mode, "agent": agent}
+        if mode == "automatic" and _assist_options(hass).get(CONF_ASSIST_WEB) is True:
+            settings["web"] = True
+        return settings
     return None
 
 
@@ -2199,13 +2208,55 @@ async def _ask_rule_agent(hass, agent, suggestion, context):
             f"{variant['total']}, offene Fälle {len(variant['open'])}."
         )
     codes = set("AB"[:len(suggestion["variants"])]) | {"C"}
-    answer = await _agent_choice(hass, agent, "\n".join(lines), codes, context)
-    return {"choice": answer}
+    result = await _agent_choice(hass, agent, "\n".join(lines), codes, context, kind="rule")
+    return {"choice": result["codes"][0]}
 
 
-async def _agent_choice(hass, agent, prompt, codes, context):
+def _agent_codes(speech, names, entry, allowed):
+    """Treat reported searches as agent statements, never as independent proof."""
+    if entry["kind"] != "rule":
+        fenced = re.fullmatch(r"\s*```(?:json)?\s*(\{.*\})\s*```\s*", speech, re.I | re.S)
+        if fenced:
+            speech = fenced[1]
+    if names and speech.strip().upper() in ("X", "X."):
+        return {"codes": ["X"], "reasons": {}}
+    answer, alternatives, reasons = speech, [], {}
+    if names or (entry["kind"] == "booking" and speech.lstrip().startswith("{")):
+        result = json.loads(speech)
+        if not isinstance(result, dict):
+            raise ValueError
+        answer = result.get("code")
+        alternatives = result.get("alternativen", [])
+        if isinstance(result.get("gruende"), dict):
+            reasons = result["gruende"]
+        if names:
+            searches = result.get("suchen")
+            if not isinstance(searches, list) or not all(term in names for term in searches):
+                raise ValueError
+            entry["searches"] = searches
+    if not isinstance(answer, str) or not isinstance(alternatives, list) or len(alternatives) > 2:
+        raise ValueError
+    code = answer.strip().upper().rstrip(".")
+    if code not in allowed or (names and not entry["searches"] and code != "X"):
+        raise ValueError
+    if alternatives and (not code.startswith("K") or any(
+        not isinstance(alt, str) or not alt.startswith("K") or alt not in allowed for alt in alternatives
+    )):
+        raise ValueError
+    selected = list(dict.fromkeys([code, *alternatives]))
+    return {"codes": selected, "reasons": {
+        key: _mask_iban_occurrences(reasons[key])[:220] for key in selected if isinstance(reasons.get(key), str)
+    }}
+
+
+async def _agent_choice(hass, agent, prompt, codes, context, *, kind, names=(), subject=None, lookup=None):
     if not agent or not hass.services.has_service("conversation", "process"):
         raise web.HTTPBadRequest(text="Der konfigurierte Assist-Agent ist nicht verfügbar.")
+    log = _coordinator(hass).assist_log
+    entry = {
+        "time": datetime.now(timezone.utc).isoformat(), "agent": agent, "kind": kind,
+        "subject": subject, "prompt": prompt, "answer": None, "status": "error",
+    }
     try:
         async with asyncio.timeout(30):
             result = await hass.services.async_call(
@@ -2214,14 +2265,71 @@ async def _agent_choice(hass, agent, prompt, codes, context):
                 blocking=True, return_response=True, context=context,
             )
         response = result["response"]
-        answer = response["speech"]["plain"]["speech"].strip().upper().rstrip(".")
-        if response.get("response_type") == "error" or answer not in codes:
+        speech = response["speech"]["plain"]["speech"]
+        if not isinstance(speech, str):
             raise ValueError
-        return answer
+        entry["answer"] = _mask_iban_occurrences(speech)[:4000]
+        if len(speech) > 4000:
+            entry["truncated"] = True
+        if response.get("response_type") == "error" or len(speech) > 4000:
+            raise ValueError
+        entry["status"] = "invalid"
+        selected = _agent_codes(speech, names, entry, codes)
+        code = selected["codes"][0]
+        if lookup and code.startswith("K"):
+            entry.update(lookup=lookup, result=selected)
+        entry["status"] = "abstained" if code in ("X", "C") else "suggestion"
+        entry["choice"] = next((line for line in prompt.splitlines()
+                                if line.startswith((code + " ", code + ":"))), code)
+        return selected
     except Exception:
         raise web.HTTPBadRequest(
             text="Assist konnte keine Empfehlung geben. Bitte manuell prüfen."
         ) from None
+    finally:
+        await log.append(_response_payload(entry))
+
+
+class AssistLogView(FinanzplanerView):
+    """Read only the local history, even after Assist has been disabled."""
+
+    url = "/api/finanzplaner/assist-log"
+    name = "api:finanzplaner:assist_log"
+    requires_auth = True
+
+    async def get(self, request: web.Request) -> web.Response:
+        coordinator = _coordinator(request.app["hass"])
+        if coordinator is None:
+            raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
+        return self.json(_response_payload(await coordinator.assist_log.snapshot()))
+
+
+def _web_field(settings, analysis, key, query):
+    if (settings.get("web") and key not in analysis["hints"]
+            and not analysis["predictions"].get(key) and not analysis["feedback"].get(key)):
+        return query.web_field
+    return None
+
+
+def _offer(coordinator, booking_id, hint):
+    """Bind feedback to a server-issued proposal, never to client-provided categories."""
+    if not hasattr(coordinator, "prediction_offers"):
+        coordinator.prediction_offers = {}
+    offers = coordinator.prediction_offers
+    expected = predictions.expectation(hint)
+    token = predictions.digest([booking_id, expected])
+    if len(offers) >= 5000 and token not in offers:
+        offers.pop(next(iter(offers)))
+    offers[token] = (booking_id, expected)
+    return token
+
+
+def _offered(coordinator, booking_id, token):
+    if isinstance(token, str):
+        offer = getattr(coordinator, "prediction_offers", {}).get(token)
+        if offer and offer[0] == booking_id:
+            return offer[1]
+    return None
 
 
 class BookingAssistView(FinanzplanerView):
@@ -2264,27 +2372,66 @@ class BookingAssistView(FinanzplanerView):
             query = analysis["booking_requests"].get(booking_id)
             if not query or query.revision != payload.get("revision"):
                 raise web.HTTPBadRequest(text="Dieser Vorschlag ist nicht mehr verfügbar.")
+            name_fields = payload.get("name_fields", [])
+            if (not isinstance(name_fields, list) or len(name_fields) > 2
+                    or any(not isinstance(key, str) or key not in query.names for key in name_fields)
+                    or len(set(name_fields)) != len(name_fields)
+                    or (name_fields and payload.get("confirmed") is not True)):
+                raise web.HTTPBadRequest(text="Bitte prüfe und bestätige die Namen.")
+            if payload.get("automatic_web") is True:
+                field = _web_field(settings, analysis, booking_id, query)
+                if not field or name_fields or payload.get("topic") is not None:
+                    raise web.HTTPBadRequest(text="Die Online-Freigabe oder der Vorschlag hat sich geändert.")
+                name_fields = [field]
             topic = payload.get("topic")
-            if query.needs_topic and (topic not in TOPICS or payload.get("confirmed") is not True):
-                raise web.HTTPBadRequest(text="Bitte wähle und bestätige ein Stichwort.")
-            if not query.needs_topic and topic is not None:
+            if topic is not None and (not query.needs_topic or topic not in TOPICS):
                 raise web.HTTPBadRequest(text="Das Stichwort ist nicht zulässig.")
-            if booking_id in analysis["hints"] and payload.get("confirmed") is not True:
+            if query.needs_topic and not name_fields and (topic is None or payload.get("confirmed") is not True):
+                raise web.HTTPBadRequest(text="Bitte wähle und bestätige ein Stichwort.")
+            if ((booking_id in analysis["hints"] or analysis["predictions"].get(booking_id))
+                    and payload.get("confirmed") is not True):
                 raise web.HTTPBadRequest(text="Bitte bestätige die zusätzliche KI-Prüfung.")
             agent = settings["agent"]
             cache = coordinator.booking_assist_answers
             key = (agent, booking_id, query.revision, topic)
-            code = cache.get(key) if settings["mode"] == "automatic" else None
-            if code is None:
-                code = await _agent_choice(hass, agent, query.prompt(topic), set(query.choices) | {"X"},
-                                           self.context(request))
+            cacheable = settings["mode"] == "automatic" and not name_fields
+            selected = cache.get(key) if cacheable else None
+            prompt = query.prompt(topic, name_fields)
+            lookup = predictions.digest([agent, prompt, query.choices]) if name_fields else None
+            if payload.get("automatic_web") is True:
+                try:
+                    selected = await coordinator.assist_log.recent_search(lookup)
+                except Exception:
+                    raise web.HTTPBadRequest(text="Das lokale Suchprotokoll ist nicht verfügbar.") from None
                 ensure_current()
-                if settings["mode"] == "automatic":
+            reused = selected is not None
+            if selected is None:
+                selected = await _agent_choice(
+                    hass, agent, prompt, set(query.choices) | {"X"},
+                    self.context(request), kind="online" if name_fields else "booking",
+                    names=tuple(query.names[key] for key in name_fields), lookup=lookup,
+                    subject=query.summary.splitlines()[0] + (f" · {topic}" if topic else ""),
+                )
+                ensure_current()
+                if cacheable:
                     if len(cache) >= 500:
                         cache.pop(next(iter(cache)))
-                    cache[key] = code
-            hint = None if code == "X" else {"source": "assist", **query.choices[code]}
-            return self.json(_response_payload({"suggestion": hint}))
+                    cache[key] = selected
+            options = []
+            record = analysis["feedback"].get(booking_id, {})
+            for code in selected["codes"]:
+                if code not in query.choices:
+                    continue
+                hint = {"source": "assist", **query.choices[code]}
+                if reason := selected["reasons"].get(code):
+                    hint["reason"] = reason
+                if predictions.rejected(record, hint):
+                    continue
+                options.append({"hint": hint, "token": _offer(coordinator, booking_id, hint)})
+            return self.json(_response_payload({
+                "suggestion": options[0]["hint"] if options else None,
+                "options": options, "reused": reused and bool(name_fields), "online": bool(name_fields),
+            }))
 
 
 class RuleSuggestionsView(FinanzplanerView):
@@ -2300,7 +2447,7 @@ class RuleSuggestionsView(FinanzplanerView):
         if coordinator is None:
             raise web.HTTPBadRequest(text="Finanzplaner ist nicht eingerichtet.")
         result = await _rule_analysis(coordinator, hass)
-        public = {key: value for key, value in result.items() if key not in ("hints", "booking_requests", "assist_reasons")}
+        public = {key: value for key, value in result.items() if key not in ("hints", "booking_requests", "assist_reasons", "feedback", "predictions")}
         return self.json(_response_payload({**public, "agent": _rule_agent(hass)}))
 
     async def post(self, request: web.Request) -> web.Response:
@@ -2944,6 +3091,65 @@ def _assist_reason(item, settings, reasons, failed):
     return reasons.get(item.get("id"), "invalid")
 
 
+class PredictionView(FinanzplanerView):
+    """Record an explicit rejection or confirm a verified pair of open bookings."""
+
+    url = "/api/finanzplaner/bookings/{booking_id}/prediction"
+    name = "api:finanzplaner:bookings:prediction"
+    requires_auth = True
+
+    async def post(self, request: web.Request, booking_id: str) -> web.Response:
+        hass = request.app["hass"]
+        coordinator = _coordinator(hass)
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest(text="Ungültige Anfrage.") from None
+        if not coordinator or not isinstance(payload, dict):
+            raise web.HTTPBadRequest(text="Ungültige Anfrage.")
+        offered = _offered(coordinator, booking_id, payload.get("token"))
+        action = payload.get("action")
+        if not offered or action not in ("reject", "transfer"):
+            raise web.HTTPBadRequest(text="Bitte lade die Vorschläge neu.")
+        store = coordinator.store
+        revision = store.revision
+        analysis = await _rule_analysis(coordinator, hass)
+        if revision != store.revision or _coordinator(hass) is not coordinator:
+            raise web.HTTPBadRequest(text="Die Buchungen haben sich geändert. Bitte neu laden.")
+        data = store.data
+        rows = {b["id"]: b for b in data["bookings"] if isinstance(b, dict) and b.get("status") == "unresolved"}
+        if booking_id not in rows or rows[booking_id].get("transfer_id") or rows[booking_id].get("duplicate_of"):
+            raise web.HTTPBadRequest(text="Diese Buchung ist nicht mehr offen.")
+        peer = offered.get("peer")
+        if peer and (peer not in rows or offered not in analysis["predictions"].get(booking_id, [])):
+            raise web.HTTPBadRequest(text="Die Gegenbuchung ist nicht mehr verfügbar.")
+        if not peer and analysis["assist_reasons"].get(booking_id) in ("rule", "transfer", "excluded"):
+            raise web.HTTPBadRequest(text="Dieser Vorschlag ist nicht mehr verfügbar.")
+        record = data.get("prediction_feedback", {}).get(booking_id, {})
+        if action == "transfer":
+            if not peer or payload.get("confirmed") is not True:
+                raise web.HTTPBadRequest(text="Bitte bestätige die Umbuchung.")
+            # Validate the ordinary planning constraints before touching either open booking.
+            pair = [{**rows[key], "status": "resolved"} for key in (booking_id, peer)]
+            try:
+                planning.apply_action({**data, "bookings": pair},
+                                      {"action": "transfer", "booking_id": booking_id, "other_id": peer},
+                                      date.today())
+            except ValueError as exc:
+                raise web.HTTPBadRequest(text=str(exc)) from exc
+            for item in pair:
+                rows[item["id"]].update(status="resolved", transfer_id=item["transfer_id"], transfer_from_review=True)
+            record["choice"] = offered
+        else:
+            rejected = record.setdefault("rejected", [])
+            if offered not in rejected:
+                rejected.append(offered)
+        data.setdefault("prediction_feedback", {})[booking_id] = record
+        await store.async_save()
+        await coordinator.async_refresh_data()
+        return self.json({"saved": True})
+
+
 class BookingHistoryView(FinanzplanerView):
     url = "/api/finanzplaner/bookings"
     name = "api:finanzplaner:bookings:history"
@@ -2969,13 +3175,14 @@ class BookingHistoryView(FinanzplanerView):
         conflicts = {}
         if coordinator:
             conflicts = await _open_booking_conflicts(coordinator, request.app["hass"], page)
-        hints, requests, reasons = {}, {}, {}
+        hints, requests, reasons, ranked = {}, {}, {}, {}
         failed = False
         settings = _booking_assist_settings(request.app["hass"]) if coordinator else None
         if coordinator and any(item.get("status") == "unresolved" for item in page):
             try:
                 analysis = await _rule_analysis(coordinator, request.app["hass"])
                 hints = analysis["hints"]
+                ranked = analysis["predictions"]
                 requests = analysis["booking_requests"]
                 reasons = analysis["assist_reasons"]
             except Exception:
@@ -2983,15 +3190,17 @@ class BookingHistoryView(FinanzplanerView):
                 failed = True
                 _LOGGER.warning("Local suggestions unavailable for the booking review")
         reasons = {**reasons, **dict.fromkeys(conflicts, "conflict")}
+        peers = {row["id"]: row for row in bookings if isinstance(row, dict) and isinstance(row.get("id"), str)}
         projected = []
         skipped = {}
         for item in page:
             key = item.get("id")
             query = requests.get(key) if settings and key not in conflicts and item.get("status") == "unresolved" else None
+            web_field = _web_field(settings, analysis, key, query) if query else None
             if queue_only:
-                # Keep the cross-page queue independent of active filters and free of booking text.
-                if query and not query.needs_topic:
-                    projected.append({"id": key, "revision": query.revision})
+                # Do not expose names in the cross-page queue.
+                if query and (not query.needs_topic or web_field):
+                    projected.append({"id": key, "revision": query.revision, **({"web_field": web_field} if web_field else {})})
                 else:
                     reason = "topic" if query else _assist_reason(item, settings, reasons, failed)
                     skipped[reason] = skipped.get(reason, 0) + 1
@@ -3000,12 +3209,23 @@ class BookingHistoryView(FinanzplanerView):
             if key in conflicts:
                 booking["conflicts"] = conflicts[key]
             elif item.get("status") == "unresolved":
+                options = list(ranked.get(key, []))
                 if hint := hints.get(key):
-                    booking["smart_suggestion"] = hint
+                    options.insert(0, hint)
+                if options:
+                    if peer := peers.get(options[0].get("peer")):
+                        account = accounts.get(peer["account_id"], {})
+                        booking["transfer_account"] = account.get("label") or "Gegenkonto"
+                        booking["account_label"] = accounts.get(item["account_id"], {}).get("label") or "Dieses Konto"
+                    booking["smart_suggestion"] = options[0]
+                    booking["prediction_options"] = [
+                        {"token": _offer(coordinator, key, value), "hint": value} for value in options
+                    ]
                 if query:
                     booking["assist_request"] = {
                         **settings, "revision": query.revision,
-                        "summary": query.summary, "needs_topic": query.needs_topic,
+                        "summary": query.summary, "needs_topic": query.needs_topic, "names": query.names,
+                        "web_field": web_field,
                     }
                 else:
                     booking["assist_reason"] = _assist_reason(item, settings, reasons, failed)
@@ -3013,9 +3233,17 @@ class BookingHistoryView(FinanzplanerView):
         if queue_only:
             return self.json(_response_payload({"queue": projected, "skipped": skipped,
                                                 "total": len(matching), "assist": settings}))
+        stats = None
+        if coordinator:
+            stats = predictions.statistics(bookings, coordinator.store.data.get("prediction_feedback", {}))
+            if not failed and any(item.get("status") == "unresolved" for item in page):
+                stats["open"] = sum(b.get("status") == "unresolved" and not b.get("duplicate_of")
+                                    and not b.get("transfer_id") for b in peers.values())
+                stats["local"] = len(hints.keys() | ranked.keys())
         return self.json(_response_payload({
             "bookings": projected,
             "assist": settings, "assist_topics": list(TOPICS) if settings else [],
+            "prediction_stats": stats,
             "total": len(matching), "limit": limit, "offset": offset,
             "filters": {key: value for key, value in request.query.items() if key in {"q", "from", "to", "account_id", "target", "category_id", "area_id", "project_id", "status"}},
         }))
@@ -3167,7 +3395,9 @@ class BookingDeleteView(FinanzplanerView):
         requested_id_set = set(requested_ids)
         for booking in stored_bookings:
             if isinstance(booking, dict) and booking.get("transfer_id") in requested_id_set:
-                booking.pop("transfer_id")
+                planning.release_transfer(coordinator.store.data, booking)
+        for key in requested_ids:
+            coordinator.store.data.get("prediction_feedback", {}).pop(key, None)
         coordinator.store.data["bookings"] = [
             booking
             for booking in stored_bookings
@@ -3348,6 +3578,10 @@ class BookingAllocationsView(FinanzplanerView):
         except (TypeError, ValueError) as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
+        choice = _offered(coordinator, booking_id, payload.get("prediction_token"))
+        if choice and not choice.get("peer") and booking.get("status") == "unresolved":
+            feedback = coordinator.store.data.setdefault("prediction_feedback", {})
+            feedback.setdefault(booking_id, {})["choice"] = choice
         booking["allocations"] = _allocation_records(allocations, request.app["hass"])
         for allocation in booking["allocations"]:
             ensure_catalog_entries(coordinator.store.data, allocation)
@@ -3386,11 +3620,12 @@ class BookingUnresolveView(FinanzplanerView):
         booking.pop("plan_item_id", None)
         booking.pop("settled", None)
         booking.pop("saving_payment", None)
-        peer = booking.pop("transfer_id", None)
-        if peer:
+        if peer := booking.get("transfer_id"):
             for other in coordinator.store.data["bookings"]:
                 if other.get("id") == peer:
-                    other.pop("transfer_id", None)
+                    planning.release_transfer(coordinator.store.data, other)
+            planning.release_transfer(coordinator.store.data, booking)
+        coordinator.store.data.get("prediction_feedback", {}).get(booking_id, {}).pop("choice", None)
         booking["allocations"] = []
         booking["matched_rule"] = None
         booking["status"] = "unresolved"

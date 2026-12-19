@@ -1405,6 +1405,153 @@ test("booking Assist waits for explicit confirmation and never edits the draft i
   assert.equal(booking.status, "unresolved");
 });
 
+test("online Assist submits only selected roles after a separate confirmation", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("a", "automatic");
+  Object.assign(booking.assist_request, { needs_topic: true, names: { sender: "Alex Muster", recipient: "B & C" } });
+  panel._bookings = [booking];
+  const sent = [];
+  panel._fetch = async (_url, data) => {
+    sent.push(JSON.parse(data.body));
+    return Response.json({ suggestion: null });
+  };
+  const hint = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(hint, /Empfänger · B &amp; C/);
+  assert.match(hint, /data-online-assist disabled/);
+  panel._requestConfirmation = async () => false;
+  await panel._askBookingAssist(booking, true, ["recipient"]);
+  await panel._askBookingAssist(booking, false, ["recipient"]);
+  assert.equal(sent.length, 0);
+  panel._requestConfirmation = async (text) => {
+    assert.match(text, /B & C/);
+    assert.doesNotMatch(text, /Alex Muster/);
+    assert.match(text, /KI-Abfrageprotokoll/);
+    return true;
+  };
+  await panel._askBookingAssist(booking, false, ["recipient"]);
+  assert.deepEqual(sent[0].name_fields, ["recipient"]);
+  assert.equal(sent[0].confirmed, true);
+  assert.doesNotMatch(JSON.stringify(sent), /B & C|Alex Muster/);
+});
+
+test("Assist history displays the prompt, agent-reported searches and raw answer as text", async () => {
+  const panel = ruleTestPanel();
+  const entry = { time: "2026-01-01T10:00:00Z", agent: "conversation.test", kind: "online",
+    status: "suggestion", choice: "K1 Kommunikation", prompt: "Suche A & B", answer: "<b>Test</b>", searches: ["A & B"] };
+  const markup = panel._assistLogEntries({ entries: [entry] });
+  assert.match(markup, /Websuche laut Agent/);
+  assert.match(markup, /K1 Kommunikation/);
+  assert.match(markup, /Suche A &amp; B/);
+  assert.match(markup, /&lt;b&gt;Test/);
+  assert.doesNotMatch(markup, /<b>Test/);
+  assert.match(panel._assistLogEntries({ entries: [] }), /Noch keine/);
+  const target = {};
+  const button = {};
+  const log = { open: true, isConnected: true, querySelector: (key) => key === "button" ? button : target };
+  panel._fetch = async () => new Response(null, { status: 500 });
+  await panel._loadAssistLog(log);
+  assert.match(target.textContent, /nicht geladen/);
+  assert.equal(button.disabled, false);
+  panel._fetch = async () => Response.json({ entries: [entry] });
+  await panel._loadAssistLog(log);
+  assert.equal(target.innerHTML, markup);
+});
+
+test("ranked suggestions preserve categories and track exactly the chosen offer", () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("a");
+  panel._bookings = [booking];
+  const options = ["one", "two", "three"].map((id) => ({
+    token: id, hint: { source: "merchant", category_id: id, reason: "Historie <Test>" },
+  }));
+  panel._catalogs.categories = options.map(({ token }) => ({ id: token, label: token }));
+  panel._allocationDrafts.set("a", [{ amount: 40, target: "household" },
+    { amount: 2, target: "person.test", category_id: "one" }]);
+  booking.prediction_options = options;
+  booking.smart_suggestion = options[0].hint;
+  const html = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(html, /Zwei weitere Kategorien/);
+  assert.match(html, /Historie &lt;Test&gt;/);
+  assert.equal((html.match(/data-prediction-action="reject"/g) || []).length, 3);
+  panel._acceptSuggestion("a", false, "three");
+  assert.equal(panel._predictionTokens.get("a"), "three");
+  assert.deepEqual(panel._allocationDrafts.get("a").map((row) => row.category_id), ["three", "one"]);
+  panel._predictionStats = { accepted: 2, corrected: 1, rejected: 1, sources: { merchant: { accepted: 2 } } };
+  const stats = panel._predictionStatsTemplate();
+  assert.match(stats, /50 % unverändert/);
+  assert.match(stats, /1 von 1 offenen Buchungen/);
+  assert.match(stats, /Händlerverlauf/);
+});
+
+test("automatic web search needs the configured opt-in and transmits no client name", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("web", "automatic");
+  Object.assign(booking.assist_request, { needs_topic: true, names: { merchant: "Test Händler" } });
+  panel._bookings = [booking];
+  const sent = [];
+  panel._fetch = async (_url, data) => {
+    sent.push(JSON.parse(data.body));
+    const suggestion = { source: "assist", category_id: "c", reason: "Branche <Test>" };
+    return Response.json({ suggestion, options: [{ hint: suggestion, token: "opt" }], online: true, reused: true });
+  };
+  await panel._askBookingAssist(booking, true);
+  assert.equal(sent.length, 0);
+  Object.assign(booking.assist_request, { web: true, web_field: "merchant" });
+  await panel._runAutomaticAssist();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].automatic_web, true);
+  assert.doesNotMatch(JSON.stringify(sent), /Test Händler/);
+  const html = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(html, /Gespeicherte Websuche/);
+  assert.match(html, /Branche &lt;Test&gt;/);
+});
+
+test("rejecting an Assist option keeps its alternative without a second search", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const booking = assistBooking("a");
+  panel._bookings = [booking];
+  const options = ["one", "two"].map((id) => ({ token: id, hint: { source: "assist", category_id: id } }));
+  panel._assistResults.set(panel._assistKey(booking), { options, suggestion: options[0].hint, state: "ready" });
+  panel._fetch = async (_url, data) => {
+    assert.equal(JSON.parse(data.body).action, "reject");
+    return Response.json({ saved: true });
+  };
+  panel._loadReviewData = async () => { panel._bookings = [assistBooking("a")]; };
+  await panel._decidePrediction("a", "one", "reject");
+  assert.equal(panel._bookings[0].assistSuggestion.category_id, "two");
+  assert.equal(panel._bookings[0].assistOptions.length, 1);
+});
+
+test("transfer confirmation displays both sides and does not send anything on cancel", async () => {
+  const panel = ruleTestPanel();
+  panel._view = "review";
+  const hint = { source: "transfer", peer: "two" };
+  const booking = { id: "one", status: "unresolved", amount: -50, booking_date: "2026-03-01",
+    smart_suggestion: hint, prediction_options: [{ hint, token: "confirmed-pair" }],
+    account_label: "Giro", transfer_account: "Sparen" };
+  panel._bookings = [booking];
+  const html = panel._bookingRuleHintTemplate(booking, 0);
+  assert.match(html, /von Giro an Sparen/);
+  assert.doesNotMatch(html, /data-booking-assist/);
+  const sent = [];
+  panel._fetch = async (url, opts) => {
+    sent.push([url, JSON.parse(opts.body)]);
+    return Response.json({ saved: true });
+  };
+  panel._requestConfirmation = async () => false;
+  await panel._decidePrediction("one", "confirmed-pair", "transfer");
+  assert.equal(sent.length, 0);
+  panel._requestConfirmation = async () => true;
+  panel._loadReviewData = async () => {};
+  await panel._decidePrediction("one", "confirmed-pair", "transfer");
+  assert.deepEqual(sent, [["/api/finanzplaner/bookings/one/prediction",
+    { action: "transfer", token: "confirmed-pair", confirmed: true }]]);
+});
+
 test("automatic Assist skips local hints and conflicts, serializes and pauses after failure", async () => {
   const panel = ruleTestPanel();
   panel._view = "review";

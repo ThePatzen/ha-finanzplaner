@@ -13,6 +13,7 @@ from .const import (
     BOOKING_ASSIST_MODES,
     CONF_ALLOWED_USER_IDS,
     CONF_BOOKING_ASSIST,
+    CONF_ASSIST_WEB,
     CONF_HOUSEHOLD_NAME,
     CONF_RULE_AGENT,
     DEFAULT_HOUSEHOLD_NAME,
@@ -78,6 +79,7 @@ class FinanzplanerOptionsFlow(config_entries.OptionsFlow):
                 errors[CONF_RULE_AGENT] = "agent_required"
             else:
                 options[CONF_BOOKING_ASSIST] = mode
+                options[CONF_ASSIST_WEB] = mode == "automatic" and user_input.get(CONF_ASSIST_WEB) is True
                 return self.async_create_entry(title="", data=options)
 
         choices = [
@@ -101,6 +103,9 @@ class FinanzplanerOptionsFlow(config_entries.OptionsFlow):
                         mode=selector.SelectSelectorMode.LIST,
                     )
                 ),
+                vol.Optional(
+                    CONF_ASSIST_WEB, default=values.get(CONF_ASSIST_WEB, False),
+                ): selector.BooleanSelector(),
                 vol.Optional(
                     CONF_ALLOWED_USER_IDS,
                     description={"suggested_value": [uid for uid in current if uid in available]},
