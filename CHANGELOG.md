@@ -8,24 +8,41 @@ Das Projekt verwendet Semantic Versioning:
 - `MINOR`: neue rückwärtskompatible Funktionen
 - `PATCH`: Fehlerkorrekturen und kleine Verbesserungen
 
-## Unveröffentlicht
+## [0.29.0] – 2026-12-19
 
-- Die Buchungshistorie zeigt bis zu drei begründete Vorschläge. Der
-  Finanzplaner erkennt Händler, regelmäßige Zahlungen, mögliche Erstattungen
-  und eindeutige Umbuchungspaare. Du entscheidest über die Übernahme.
-- Die Vorschlagsstatistik zeigt Abdeckung, Übernahmen, Korrekturen und
-  Ablehnungen. Die lokale Speicherung wird auf Schema 6 aktualisiert.
-- Optional darf Assist bei fehlendem lokalem Vorschlag auch automatisch
-  nach der Gegenpartei oder dem Kartenhändler suchen. Die zusätzliche
-  Freigabe ist standardmäßig deaktiviert.
+### Lernende Buchungsvorschläge
+
+- In der **Buchungshistorie** kannst du bis zu drei begründete Vorschläge
+  vergleichen. Der Finanzplaner erkennt wiederkehrende Zahlungen, Händler
+  und mögliche Erstattungen. Sparbuchungen wertet er getrennt vom Einkauf aus.
 - Kartenzahlungen wie „HoT Telekom“ liefern Hinweise auf Kommunikation.
-  Assist unterscheidet gleichnamige Kategorien mit Hilfe ihrer Oberkategorie.
-- Bei einzelnen Buchungen kannst du Absender und Empfänger einschließlich
-  Privatnamen für eine Websuche durch den Assist-Agenten freigeben.
-- Das lokale KI-Abfrageprotokoll zeigt Anfragen, gemeldete Websuchen,
-  Antworten und Fehler für die letzten 200 Aufrufe.
-- Das lokale neuronale Netz lernt zusätzlich aus geprüften Beispielen
-  aktiver Regeln. Gespeicherte KI-Entwürfe zählen mit der endgültigen Aufteilung.
+  Assist unterscheidet gleichnamige Kategorien anhand ihrer Oberkategorie.
+- Bei einer möglichen **Umbuchung** kannst du beide Konten prüfen und
+  die Gegenbuchungen gemeinsam bestätigen. In der Planung kannst du die
+  Verknüpfung wieder lösen.
+- Die **Vorschlagsstatistik** zeigt, wie viele offene Buchungen einen
+  Vorschlag haben und welche Empfehlungen du übernommen, korrigiert oder
+  abgelehnt hast. Für das Lernen zählt die gespeicherte Aufteilung. Das
+  lokale neuronale Netz nutzt zusätzlich geprüfte Beispiele aktiver Regeln.
+
+### Optionale Websuche und KI-Abfrageprotokoll
+
+- Du kannst Absender, Empfänger und erkannte Kartenhändler für eine
+  Websuche durch einen Assist-Agenten mit Webzugriff freigeben. Dabei
+  können auch Privatnamen an externe Dienste gehen und Kosten entstehen.
+- **Namen automatisch online prüfen** ist standardmäßig ausgeschaltet.
+  Bei aktivierter Option sucht der Agent im Modus **Automatisch** nach der
+  Gegenpartei oder dem Kartenhändler, wenn kein lokaler Vorschlag vorliegt.
+- Das lokale **KI-Abfrageprotokoll** zeigt die letzten 200 Anfragen,
+  vom Agenten gemeldete Websuchen, Antworten und Fehler. Alle Personen
+  mit Finanzplaner-Zugriff können freigegebene Namen im Protokoll sehen.
+
+### Update
+
+- Erstelle vor dem Update ein Backup und starte Home Assistant danach neu.
+- Der Finanzplaner aktualisiert den lokalen Speicher automatisch auf
+  Schema 6. Bestehende Regeln und Zuordnungen bleiben erhalten. Die
+  Vorschlagsstatistik beginnt mit den Entscheidungen nach dem Update.
 
 ## [0.28.0] – 2026-12-14
 
